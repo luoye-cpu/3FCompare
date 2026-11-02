@@ -798,6 +798,10 @@ public sealed class PlaybackCoordinator
                 // 每次 await 之后都要复查关闭信号（F3）：等待期间窗口可能已经关闭，
                 // 此时不应再 Play，也不能让配额悬挂着。
                 if (_closed) { DiscardBatch(batch); return; }
+                // 该路**真正就绪**之后再补发一次视口变换。AddSlot 里那次补放发生在 Open 完成之前，
+                // 而内核会在打开完成时把视口重置回默认 ⇒ 那次下发被吞掉，新加的一路就停在“铺满窗口”，
+                // 与其它路看到的区域不一致（多路对比时屏幕上不会给出任何提示）。默认态下本方法不下发。
+                _sync.ReplayViewTransform(slot);
                 // 播放中拖入新视频：同步到主时间轴当前位置
                 if (!slot.Failed && _sync.Count > 1)
                 {

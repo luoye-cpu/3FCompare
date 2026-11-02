@@ -3,7 +3,7 @@
 set -u
 EXEDIR='C:\PLAN\3FCompare\.review_pr\player_env\fff\FFF.Player.Tests\bin\x64\Release\net10.0-windows10.0.26100.0'
 EXE="$EXEDIR\FFF.Player.Tests.exe"
-MEDIA='C:\PLAN\3FCompare\testmedia\media\real'
+MEDIA='C:\PLAN\3FCompare\tests\media\video\real'
 SDR="$MEDIA\\real_4k_h264_60m.mp4"
 SDR10="$MEDIA\\real_4k_hevc10_60m.mp4"
 HDR="$MEDIA\\real_4k_hevc_hdr10_60m.mp4"

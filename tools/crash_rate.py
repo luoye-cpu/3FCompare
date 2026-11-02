@@ -45,7 +45,7 @@ from collections import Counter
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = os.path.join(_REPO, "src", "3FCompare", "bin", "Release", "net11.0-windows",
                    "3FCompare.exe")
-MEDIA = os.path.join(_REPO, "testmedia", "media", "real", "real_4k_hevc10_60m.mp4")
+MEDIA = os.path.join(_REPO, "tests", "media", "video", "real", "real_4k_hevc10_60m.mp4")
 
 _BASE = {
     0: "OK",

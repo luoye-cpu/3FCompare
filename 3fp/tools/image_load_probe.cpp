@@ -57,7 +57,10 @@ int wmain(const int argc, wchar_t** argv) {
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = L"FFFImageLoadWnd";
     RegisterClassW(&wc);
-    const auto window = CreateWindowExW(0, L"FFFImageLoadWnd", L"imgload",
+    // --headless：模拟宿主真实路径（会话无窗创建，绑定后才有窗口），用于分离
+    // “会话骨架成本”与“带窗同步建管线的成本”。
+    const bool headless = (argc >= 3 && wcscmp(argv[2], L"--headless") == 0);
+    const auto window = headless ? nullptr : CreateWindowExW(0, L"FFFImageLoadWnd", L"imgload",
         WS_OVERLAPPEDWINDOW, 20, 20, 1280, 720, nullptr, nullptr, wc.hInstance, nullptr);
 
     printf("%-20s %10s %14s %14s %10s\n", "图片", "大小MB", "Open(ms)", "到Open事件(ms)", "首像素(ms)");
@@ -67,18 +70,21 @@ int wmain(const int argc, wchar_t** argv) {
         FFF3FPConfiguration configuration{};
         configuration.size = sizeof(configuration);
         configuration.version = FFF3FP_GetApiVersion();
-        configuration.outputWindow = window;
         configuration.decodeMode = FFF3FPDecodeMode::D3D11;
         configuration.colorMode = FFF3FPColorMode::MapToSdr;
         configuration.sdrPeakNits = 100.0f;
         configuration.sdrPaperWhiteNits = 203.0f;
         configuration.eventCallback = EventCallback;
         configuration.preferredAdapterIndex = -1;
+        configuration.outputWindow = window;
 
         FFF3FPHandle player = nullptr;
+        const auto createStart = std::chrono::steady_clock::now();
         if (FFF3FP_Create(&configuration, &player) != FFFResult::Success || player == nullptr) {
             printf("%-20s 创建失败\n", path.c_str()); continue;
         }
+        const auto createEnd = std::chrono::steady_clock::now();
+        const auto createMs = std::chrono::duration<double, std::milli>(createEnd - createStart).count();
         g_openCompleted = false;
         g_openCompletedTick = 0;
 
@@ -114,10 +120,19 @@ int wmain(const int argc, wchar_t** argv) {
         s.size = sizeof(s); s.version = 20;
         FFF3FP_GetSnapshot(player, &s);
 
-        printf("%-20s %10.2f %14.1f %14.1f %10s  open=%d %ux%u\n",
-            path.substr(path.find_last_of("/\\") + 1).c_str(), sizeMb, openMs, eventMs,
+        printf("%-20s %10.2f %10.1f %14.1f %14.1f %10s  open=%d %ux%u%s\n",
+            path.substr(path.find_last_of("/\\") + 1).c_str(), sizeMb, createMs, openMs, eventMs,
             pixelOk ? std::to_string(static_cast<int>(pixelMs)).c_str() : "失败",
-            static_cast<int>(openResult), s.videoWidth, s.videoHeight);
+            static_cast<int>(openResult), s.videoWidth, s.videoHeight,
+            headless ? L" [headless]" : L"");
+        // 快照分阶段计数（100ns -> ms）。静态图一条流水线，计数即冷启动全程的分段成本。
+        printf("    counters: decoded=%llu presented=%llu upload=%.2fms (map %.2f copy %.2f) sw=%.2f hw=%.2f presentWait=%.2f lockWait=%.2f\n",
+            static_cast<unsigned long long>(s.decodedVideoFrames),
+            static_cast<unsigned long long>(s.presentedVideoFrames),
+            s.videoUpload100ns / 10000.0, s.uploadMapWait100ns / 10000.0,
+            s.uploadCopy100ns / 10000.0, s.softwareConvert100ns / 10000.0,
+            s.hardwareTransfer100ns / 10000.0, s.presentWait100ns / 10000.0,
+            s.deviceLockWait100ns / 10000.0);
 
         FFF3FP_Close(player);
         FFF3FP_Destroy(player);

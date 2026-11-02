@@ -8,7 +8,7 @@ Toolhelp32 的 modBaseAddr 是 DWORD 会截断，不能用）+ GetModuleFileName
 
 用法：
     python capture.py --run-id r1 --out runs/r1.json
-    python capture.py --media testmedia/media/real/real_4k_h264_60m.mp4 --routes 4 --seconds 30
+    python capture.py --media tests/media/video/real/real_4k_h264_60m.mp4 --routes 4 --seconds 30
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ import wer as wermod  # noqa: E402
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 DEFAULT_EXE = os.path.join(REPO, "src", "3FCompare", "bin", "Debug",
                            "net11.0-windows", "3FCompare.exe")
-DEFAULT_MEDIA = os.path.join(REPO, "testmedia", "media", "real", "real_4k_h264_60m.mp4")
+DEFAULT_MEDIA = os.path.join(REPO, "tests", "media", "video", "real", "real_4k_h264_60m.mp4")
 
 PROCESS_QUERY_INFORMATION = 0x0400
 PROCESS_VM_READ = 0x0010

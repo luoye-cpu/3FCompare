@@ -37,7 +37,7 @@ param(
 $ErrorActionPreference = "Continue"
 
 $root     = "C:\PLAN\3FCompare"
-$media    = "$root\testmedia\media\real\real_4k_h264_60m.mp4"
+$media    = "$root\tests\media\video\real\real_4k_h264_60m.mp4"
 $binDir   = "$root\src\3FCompare\bin\Release\net11.0-windows"
 $fcExe    = Join-Path $binDir "3FCompare.exe"
 $target   = Join-Path $binDir "FFF.Native.dll"

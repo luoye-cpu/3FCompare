@@ -14,7 +14,7 @@
 #
 # 用法：pwsh -File 3fp/tools/生成Vivid夹具.ps1
 #
-# 产物（testmedia 被 gitignore，故用脚本而非提交二进制）：
+# 产物（tests/media 被 gitignore，故用脚本而非提交二进制）：
 #   $dir\hdr_vivid_pq_baseline.hevc   PQ(smpte2084) + Vivid SEI   <- 覆盖真分支
 #   （HLG 样本 hdr_vivid_h265_sample.hevc 已存在于该目录）
 
@@ -22,7 +22,7 @@ $ErrorActionPreference = 'Stop'
 
 $ff = 'C:\PLAN\ffmpegPictureUI\publish\PLAN\ffmpeg-full\ffmpeg.exe'
 $fp = 'C:\PLAN\ffmpegPictureUI\publish\PLAN\ffmpeg-full\ffprobe.exe'
-$dir = 'C:\PLAN\3FCompare\testmedia\media\hdrmeta'
+$dir = 'C:\PLAN\3FCompare\tests\media\elementary\hdrmeta'
 $hlg = Join-Path $dir 'hdr_vivid_h265_sample.hevc'
 $pq = Join-Path $dir 'hdr_vivid_pq_baseline.hevc'
 

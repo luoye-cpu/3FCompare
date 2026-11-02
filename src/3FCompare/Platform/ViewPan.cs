@@ -9,7 +9,7 @@ namespace _3FCompare.Platform;
 /// <code>
 /// zoomedW = fitW · z
 /// T(z)    = |zoomedW − fitW| / 2 = fitW · |z − 1| /2   // 原点可走区间的一半
-/// originX = fitLeft + (fitW − zoomedW)/2 − pan · T(z)   // 再钳进 [min, max] 两端
+/// originX = fitLeft + (fitW − zoomedW)/2 + pan · T(z)   // 再钳进 [min, max] 两端
 /// </code>
 /// 其中 <c>fitW</c> 是<b>变换前</b>的 destination 短/长边（等比适配盒，物理像素）。
 /// <c>z &gt; 1</c> 时盒子比适配盒大、原点为负（露出源画面的边半段）；<c>z &lt; 1</c> 时盒子缩进
@@ -63,12 +63,12 @@ public static class ViewPan
         var panY = currentPanY;
 
         // 量程 = 内核把一个单位 pan 换算成的像素数（见类注释），取逆即得增益。
-        // 它是区间全长的一半、恒非负：z>1 与 z<1 都用同一条 Δorigin = −量程·Δpan，
+        // 它是区间全长的一半、恒非负：z>1 与 z<1 都用同一条 Δorigin = +量程·Δpan，
         // 所以"往右拖 ⇒ 画面往右"这一跟手律在两个 regime 里同号。
         var spanX = TravelSpan(fitWidthPhys, zoom);
         var spanY = TravelSpan(fitHeightPhys, zoom);
-        if (spanX > 0) panX = ClampPan(currentPanX - (float)(dxPhys / spanX), currentPanX);
-        if (spanY > 0) panY = ClampPan(currentPanY - (float)(dyPhys / spanY), currentPanY);
+        if (spanX > 0) panX = ClampPan(currentPanX + (float)(dxPhys / spanX), currentPanX);
+        if (spanY > 0) panY = ClampPan(currentPanY + (float)(dyPhys / spanY), currentPanY);
 
         return (panX, panY);
     }
@@ -93,14 +93,14 @@ public static class ViewPan
     /// <c>x = x₀ + fitW(1−z)/2 − pan·T(z)</c>，源归一化坐标 <c>u</c> 那一点落在
     /// <c>P = x + u·z·fitW</c>。要求缩放前后那一点都不动（<c>P</c>、<c>u</c> 不变）：
     /// <c>pan₁·T(z₁) = fitW(z₀−z₁)(1/2 − u) + pan₀·T(z₀)</c>，约掉 <c>fitW/2</c> 即得下式。</para>
-    /// <code>pan₁ = [(z₀−z₁)(1−2u) + pan₀·|z₀−1|] / |z₁−1|</code>
+    /// <code>pan₁ = [(z₁−z₀)(1−2u) + pan₀·|z₀−1|] / |z₁−1|</code>
     /// <para>在 <c>z₀, z₁ &gt; 1</c> 区间内它与旧式
-    /// <c>[(z₀−1)(1+pan₀) + 2u(z₁−z₀)]/(z₁−1) − 1</c> 逐项相等（展开核对过），
+    /// <c>1 − [(z₀−1)(1−pan₀) + 2u(z₁−z₀)]/(z₁−1)</c> 逐项相等（展开核对过），
     /// 所以放大那一路的行为没有被这次改动碰过。</para>
     ///
     /// <para><b>自检</b>：<c>u=0.5, pan₀=0</c> ⇒ <c>pan₁=0</c>（画面中心仍是中心）；
     /// <c>z₀=1</c> ⇒ <c>pan₁=2u−1</c>，与"从适配态起放大时把光标处推到对应视口位置"直接吻合
-    /// （<c>u=1</c> 落在右端 ⇒ <c>pan₁=+1</c>）。
+    /// （<c>u=1</c> 落在视口最右沿 ⇒ <c>pan₁=−1</c>）。
     /// 注意这与对比模式 <c>CompareCropPlanner.AnchorCrop</c> 的式子
     /// <c>u₁ = u − (u−u₀)·z₀/z₁</c> 是<b>同一条件的两种坐标域表达</b>：那边操作"露出区间的左上角"，
     /// 这边操作"归一化视口位置"，不能互换套用。</para>
@@ -126,7 +126,7 @@ public static class ViewPan
         // 不是推荐的退化策略 —— 想要"围绕可见画面中心放缩"的调用方应自己算好那点再传进来。
         var u = cursorSourceFraction is >= 0.0 and <= 1.0 ? cursorSourceFraction : 0.5;
         // 两个 |z−1| 就是内核的 T(z) 里那个 |z−1|；z₀ 不再钳到 ≥1 —— 缩小态也是合法的出发点。
-        var pan1 = ((z0 - z1) * (1.0 - 2.0 * u) + pan0 * Math.Abs(z0 - 1.0)) / Math.Abs(z1 - 1.0);
+        var pan1 = ((z1 - z0) * (1.0 - 2.0 * u) + pan0 * Math.Abs(z0 - 1.0)) / Math.Abs(z1 - 1.0);
         return ClampPan((float)pan1, pan0);
     }
 

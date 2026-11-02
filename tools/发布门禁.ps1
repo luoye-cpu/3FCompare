@@ -60,7 +60,7 @@ param(
                             # 不是"跳过不判"。这条判据要真起一次会话（跑 FFF3FP_Create），
                             # 无 GPU/无显示环境跑不了；那种环境下用这个开关，代价是本项判红、
                             # 退出码非 0，**不得**把当轮结果当作发布依据。
-    [string]$Media = "",    # 指定实机素材；留空则自动取 testmedia/media/real 下前两个
+    [string]$Media = "",    # 指定实机素材；留空则自动取 tests/media/video/real 下前两个
     [string]$KernelConfiguration = "Release",
                             # 内核配置目录名：third_party\...\FFF.Native\x64\<配置>\FFF.Native.dll，
                             # 与 csproj 的 $(KernelConfiguration) 同义。发布走默认 Release；
@@ -84,7 +84,7 @@ $TestProject = Join-Path $ProjectRoot "tests\3FCompare.Core.Tests\3FCompare.Core
 $PlatformTest = Join-Path $ProjectRoot "tests\3FCompare.Platform.Tests\3FCompare.Platform.Tests.csproj"
 $SmokeProject = Join-Path $ProjectRoot "tests\3FCompare.SmokeTests\3FCompare.SmokeTests.csproj"
 $Exe         = Join-Path $ProjectRoot "src\3FCompare\bin\Release\net11.0-windows\3FCompare.exe"
-$TmpDir      = Join-Path $ProjectRoot "testmedia\tmp"
+$TmpDir      = Join-Path $ProjectRoot "tests\output\tmp"
 
 # 已知无害、暂不阻断的告警（Avalonia XAML 加载器提示，MainWindow 由代码直接 new）
 $AllowedWarnings = @("AVLN3001")
@@ -1184,18 +1184,18 @@ Add-Result "Platform 测试" ($platTest.Exit -eq 0) (Format-FailDetail $platTest
 #   它内部固定用 SimulatedEngine（合成画面），既不加载原生库也不解码文件，无 GUI 也能稳定跑；
 #   但入口会 File.Exists 校验路径 ⇒ 必须传一个真实存在的路径，否则直接 exit=2。
 #
-#   ⚠ 本项 fail-closed（docs/45 P0-3）：素材目录 testmedia/media/real 未纳入版本控制，
+#   ⚠ 本项 fail-closed（docs/45 P0-3）：素材目录 tests/media/video/real 未纳入版本控制，
 #     旧版缺素材时**把 .csproj 当视频路径传进去**"避免恒红"——而 SmokeTests 恒用
 #     SimulatedEngine、只做 File.Exists 校验、不读文件内容 ⇒ 该路径永不被打开，
 #     这一项**永不失败**，对真实解码零判别力（假绿）。门禁的环境前提本来就是有素材
 #     （[7-9/11] 同样依赖它），故缺素材时直接判红并说清该部署什么，不再回退工程文件。
 #   素材列表在此统一解析：$realMedia 供本项、[7-9/11]、[11/11] 共用，避免多处 glob 漂移。
 Write-Host "`n[6/11] 控制台 E3 冒烟（--no-restore，无需 GUI）" -ForegroundColor Yellow
-$realMedia = @(Get-ChildItem (Join-Path $ProjectRoot "testmedia\media\real\*.mp4") -ErrorAction SilentlyContinue |
+$realMedia = @(Get-ChildItem (Join-Path $ProjectRoot "tests\media\video\real\*.mp4") -ErrorAction SilentlyContinue |
     Sort-Object Name | ForEach-Object { $_.FullName })
 $smokeArg = if ($Media) { $Media } elseif ($realMedia.Count -gt 0) { $realMedia[0] } else { "" }
 if (-not $smokeArg) {
-    Add-Result "控制台 E3 冒烟" $false "缺真实素材，请先部署 testmedia/media/real/*.mp4（或用 -Media 显式指定）"
+    Add-Result "控制台 E3 冒烟" $false "缺真实素材，请先部署 tests/media/video/real/*.mp4（或用 -Media 显式指定）"
 } else {
     $smoke     = Invoke-Cmd $Dotnet @("run", "--project", $SmokeProject, "-c", "Release", "--no-restore", "--", $smokeArg)
     $smokeOut  = $smoke.Out
@@ -1228,7 +1228,7 @@ if (-not $SkipSelfTest) {
     # docs/14 §4.3：它此前**从不被任何脚本调用**，等于这条最宽的回归网一直是空的。
     Write-Host "`n[7/11] 单路全量回归（--selftest）" -ForegroundColor Yellow
     if ($mediaList.Count -lt 1) {
-        Add-Result "单路全量" $false "需要至少 1 个真实素材（testmedia/media/real/*.mp4），实际 $($mediaList.Count) 个"
+        Add-Result "单路全量" $false "需要至少 1 个真实素材（tests/media/video/real/*.mp4），实际 $($mediaList.Count) 个"
     } else {
         $stArgs = @("--selftest", $mediaList[0])
         if ($mediaList.Count -ge 2) { $stArgs += $mediaList[1] } # 第二个给了才跑"文件拖入"分支
@@ -1285,7 +1285,7 @@ if (-not $SkipSelfTest) {
     # ── [8/11] 会话往返（拦 P0-1 / P0-3）──
     Write-Host "`n[8/11] 会话存取往返回归（--sessiontest）" -ForegroundColor Yellow
         if ($mediaList.Count -lt 2) {
-            Add-Result "会话往返" $false "需要 2 个真实素材（testmedia/media/real/*.mp4），实际 $($mediaList.Count) 个"
+            Add-Result "会话往返" $false "需要 2 个真实素材（tests/media/video/real/*.mp4），实际 $($mediaList.Count) 个"
         } else {
             Write-Host "  素材: $([IO.Path]::GetFileName($mediaList[0])) + $([IO.Path]::GetFileName($mediaList[1]))" -ForegroundColor Gray
             $run  = Invoke-Cmd $Exe @("--sessiontest", $mediaList[0], $mediaList[1])
@@ -1342,7 +1342,7 @@ if ($WithPack) {
 #     并解压 FFF.Native.dll / 3FC.WgcCapture.dll / libSkiaSharp.dll / libHarfBuzzSharp.dll
 #     —— 那会让 publish\build 下的待发目录不再等于 SHA256SUMS 描述的发货内容
 #     （pack.ps1 为此专门写了 Remove-ExtraneousArtifacts 收敛）。门禁只做只读验证，
-#     故整目录复制到 testmedia\tmp 下再跑，跑完即删，绝不污染待发目录。
+#     故整目录复制到 tests\output\tmp 下再跑，跑完即删，绝不污染待发目录。
 Write-Host "`n[11/11] AOT 包内自测（publish 出的单文件 exe，不可跳过）" -ForegroundColor Yellow
 # 产物目录命名与 pack.ps1 的 Get-PackageName 一致：app = 3FCompare-v<版本>-x64，full = ...-x64-full。
 # 两个都在时优先验完整版（含 FFmpeg，覆盖面更大）——只验一个即可：两者是同参数的两次 publish，
@@ -1358,7 +1358,7 @@ if ($SkipPackageSelfTest) {
 } elseif (-not $aotDir) {
     Add-Result "AOT 包内自测" $false "找不到 AOT 产物 $($aotDirs[1])\3FCompare.exe（未跑 -WithPack / 未执行 pack.ps1）；AOT 裁剪与反射类缺陷只有本项能覆盖，请先运行 pack.ps1 -Mode app|full"
 } elseif (-not $aotMedia) {
-    Add-Result "AOT 包内自测" $false "缺真实素材，请先部署 testmedia/media/real/*.mp4（或用 -Media 显式指定）"
+    Add-Result "AOT 包内自测" $false "缺真实素材，请先部署 tests/media/video/real/*.mp4（或用 -Media 显式指定）"
 } else {
     $aotExe  = Join-Path $aotDir "3FCompare.exe"
     $aotCopy = Join-Path $TmpDir "aot_selftest"

@@ -18,7 +18,7 @@ TAG="${1:-noname}"
 ROUNDS="${2:-10}"
 
 EXE="C:/PLAN/3FCompare/src/3FCompare/bin/Debug/net11.0-windows/3FCompare.exe"
-VIDEO="C:/PLAN/3FCompare/testmedia/media/real/real_4k_h264_60m.mp4"
+VIDEO="C:/PLAN/3FCompare/tests/media/video/real/real_4k_h264_60m.mp4"
 ROUTES=4
 DURATION=30
 

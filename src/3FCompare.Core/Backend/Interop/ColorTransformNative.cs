@@ -62,6 +62,25 @@ internal static class ColorTransformAbi
     /// <summary>一次调用可能产出的最大字节数（= sizeof(FFF3FPColorTransformPayload)）。</summary>
     internal const uint PayloadCapacity = 431296;
 
+    /// <summary><c>sizeof(FFFColorTransformInput)</c> 原始布局（size/version/metadata/
+    /// metadataSize/frameIndex），MS x64 = 32。按这个尺寸发输入的旧宿主继续有效。</summary>
+    internal const int InputMinimumSize = 32;
+
+    /// <summary>追加配置记录通道后的布局（再 + configRecord/configRecordSize），MS x64 = 48。</summary>
+    internal const int InputConfigSize = 48;
+
+    /// <summary>现行完整布局（再 + flags/reserved），MS x64 = 56。宿主按这个发；
+    /// 模块按 <c>size</c> 分层读取，小尺寸旧布局照常工作。</summary>
+    internal const int InputExtendedSize = 56;
+
+    /// <summary><see cref="FffColorTransformInput.Flags"/> 唯一定义的位：宿主已把增强层
+    /// （EL）残差预合成进 BL 采样。是合同不是提示——未合成就置位会让模块按“合成后
+    /// 信号”烘焙的表作用在未合成采样上（比没有表更危险）。当前两侧都恒 0。</summary>
+    internal const uint FlagElPreApplied = 1u << 0;
+
+    /// <summary>容器配置记录的最小字节数（AVDOVIDecoderConfigurationRecord 的 9 个 uint8_t）。</summary>
+    internal const int ConfigRecordSize = 9;
+
     // 返回码（FFFColorTransformResult）。宿主只据此分流"注入 / 跳过 / 报错"。
     internal const int ResultSuccess = 0;
     internal const int ResultNoMetadata = 1;
@@ -73,7 +92,12 @@ internal static class ColorTransformAbi
     internal const int ResultUnauthorized = 5;
 }
 
-/// <summary>FFFColorTransformInput（32 字节：4+4 头 + 三个 8 字节字段）。</summary>
+/// <summary>FFFColorTransformInput（56 字节：4+4 头 + 三个 8 字节字段 + 两个 8/4 字节追加字段 + 两个 4 字节）。
+/// <para>布局与模块契约头 <c>FFFColorTransformApi.h</c> 的 <c>FFFColorTransformInput</c> 逐字段同水：
+/// 32 B 原始布局（size/version/metadata/metadataSize/frameIndex）之后按 <c>size</c> 分层追加
+/// configRecord/configRecordSize（≥ <see cref="ColorTransformAbi.InputConfigSize"/> 时在场）
+/// 与 flags/reserved（≥ <see cref="ColorTransformAbi.InputExtendedSize"/> 时在场）。
+/// 本结构恒按 56 B 发；模块对小尺寸宿主按缺省字段处理，所以旧镜像不被本次升级破坏。</para></summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct FffColorTransformInput
 {
@@ -86,6 +110,15 @@ internal struct FffColorTransformInput
     /// "not read, not sent"，内核 kind=3 结构里也没有帧号字段）。它存在只是为了让宿主
     /// 自己把注入条目的帧号打上——"取最后一条 ≤ 当前帧"的匹配是宿主的职责。</summary>
     public ulong FrameIndex;
+    /// <summary>借用的容器配置记录（DV 即 9 字节 AVDOVIDecoderConfigurationRecord，
+    /// <c>dv_profile</c> 只住在这里）。null/0 = 本帧无容器记录，模块回落到按 RPU 自身分类。</summary>
+    public nint ConfigRecord;
+    public ulong ConfigRecordSize;
+    /// <summary><see cref="ColorTransformAbi.FlagElPreApplied"/>：宿主已把 EL 残差预合成进
+    /// BL 采样。两侧当前都恒 0 ⇒ live EL 帧模块一律 NoMetadata（宿主显式清表见泵）。</summary>
+    public uint Flags;
+    /// <summary>必须为 0；非零即 InvalidArgument（模块不静默降级）。</summary>
+    public uint Reserved;
 }
 
 /// <summary>FFFColorTransformOutput（32 字节：4 个 uint + 指针 + 2 个 uint）。</summary>

@@ -94,7 +94,7 @@
    两者都会伪装成绿灯，且**破坏方向与判绿方向一致**，所以没有任何一项检查会喊。
    现在：两条分支都带 `--check`；哨兵另有 F 项（进入/离开各取一次 `FFF.Native` 工作树指纹，不等即红）。
    见证值 = `261da1267762`（修好的树 + 方案 A 未提交）；不等 ⇒ 先 `git checkout HEAD -- FFF.Native`
-   再 `py .3fc_dumps/kernel-upgrade-20260924/apply_planA.py` 复活，别去猜是谁动的。
+   再 `py tests/output/uniqueness-20261022/.3fc_dumps/kernel-upgrade-20260924/apply_planA.py` 复活，别去猜是谁动的。
 
 
 ## 背景

@@ -58,7 +58,7 @@ PATCH_SITES = [
 # 两者都可用 --exe / --media 覆盖。
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = os.path.join(_REPO, r"src\3FCompare\bin\Release\net11.0-windows\3FCompare.exe")
-MEDIA = os.path.join(_REPO, r"testmedia\media\real\real_4k_hevc10_60m.mp4")
+MEDIA = os.path.join(_REPO, r"tests\media\video\real\real_4k_hevc10_60m.mp4")
 
 
 class MODULEINFO(ctypes.Structure):
@@ -102,7 +102,7 @@ USAGE = """用法 / Usage:
   --seconds N   每路播放时长秒（默认 40）
   --interval N  轮询间隔毫秒（默认 30）
   --exe PATH    被测 exe（默认 <仓库>/src/3FCompare/bin/Release/net11.0-windows/3FCompare.exe）
-  --media PATH  测试素材（默认 <仓库>/testmedia/media/real/real_4k_hevc10_60m.mp4）
+  --media PATH  测试素材（默认 <仓库>/tests/media/video/real/real_4k_hevc10_60m.mp4）
   --strict      观测到崩溃时返回 3（默认恒返回 0，见模块 docstring）
   -h, --help    显示本帮助
 """

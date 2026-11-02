@@ -1484,7 +1484,7 @@ public partial class MainWindow : Window
                 var surface = Grid.GetSurface(0);
                 if (surface is null || media is null || media.VideoWidth <= 0 || media.VideoHeight <= 0)
                 {
-                    // 门禁约定：自测必须跑在 testmedia/media/real/ 的真实素材上，且窗口已完成布局。
+                    // 门禁约定：自测必须跑在 tests/media/video/real/ 的真实素材上，且窗口已完成布局。
                     // 因此该条件不成立 ≠ "本环境测不了"，而是**会话没打开 / 界面没起来** ⇒ 判红。
                     // （旧实现只打一句"⚠ 跳过"就继续，等于静默通过，是门禁恒绿的一个入口。）
                     throw new InvalidOperationException(
@@ -1597,7 +1597,7 @@ public partial class MainWindow : Window
             // 而探针一直是对的；只验证坐标公式不够（公式对了也可能传错参数），
             // 用**真实像素值**比对才能证明放大镜显示的就是光标下的内容。
             // 单路即可做，不依赖多路媒体，因此不受已知的多路崩溃阻塞。
-            _step = "放大镜-探针一致性";
+            _step = "放大镜-同格回读一致性";
             if (_realMode)
             {
                 var surface = Grid.GetSurface(0);
@@ -1643,71 +1643,81 @@ public partial class MainWindow : Window
                     var worst = 0.0;
                     var worstAt = string.Empty;
 
-                    // 失配时**先取证再抛**：把放大镜那一格周围的缓冲像素摊开，找探针的值落在哪一格。
-                    // 落在别的格 ⇒ 两条路径只是"读了不同的格"（探针绕源域截断、放大镜直接取光标格，
-                    //   比值 >1 时相位差可到 ~1 格，硬边界素材上就是两种颜色）；
-                    // 就在中心格 ⇒ 放大镜读错了面/拿了过期格；
-                    // 邻域里根本没有 ⇒ 两边看的不是同一代帧（这才是真正的取值链路缺陷）。
-                    // 不做这一步就只能靠推测归因 —— 上一轮我把这条红记成"未解释"，就是这个债。
-                    string DescribeSampleOffset(double probeR, double probeG, double probeB)
-                    {
-                        var (gridLeft, gridTop, cursorX, cursorY) = Magnifier.SampleWindowForSelfTest;
-                        const int R = 2;                       // 中心 ±2 格
-                        var span = 2 * R + 1;
-                        if (gridLeft < 0 || gridTop < 0)
-                            return $"｜取证不可得：放大镜没有可信采样窗口（grid=({gridLeft},{gridTop})）";
-                        var cellX = gridLeft + MagnifierOverlay.ZoomGrid / 2;
-                        var cellY = gridTop + MagnifierOverlay.ZoomGrid / 2;
-                        var buf = new float[span * span * 4];
-                        if (!session.TryReadPixelRegion(cellX - R, cellY - R, span, span, buf, out _))
-                            return $"｜取证不可得：({cellX - R},{cellY - R}) 起的 {span}×{span} 回读失败";
-                        var bestCol = -1; var bestRow = -1; var bestErr = double.MaxValue;
-                        for (var row = 0; row < span; row++)
-                            for (var col = 0; col < span; col++)
-                            {
-                                var i = (row * span + col) * 4;
-                                var e = Math.Max(Math.Abs(buf[i] - probeR),
-                                        Math.Max(Math.Abs(buf[i + 1] - probeG), Math.Abs(buf[i + 2] - probeB)));
-                                if (e >= bestErr) continue;
-                                bestErr = e; bestCol = col; bestRow = row;
-                            }
-                        var verdict = bestErr > 0.02 ? "邻域内没有探针这个值 ⇒ 两边不是同一代帧/同一个面（真缺陷）"
-                            : bestCol == R && bestRow == R ? "探针的值就在放大镜那一格里 ⇒ 放大镜读错面或拿了过期格（真缺陷）"
-                            : $"两路读了**不同的格**，格差 ({bestCol - R},{bestRow - R})";
-                        return $"｜放大镜读缓冲格 ({cellX},{cellY})（它当时的光标物理像素=({cursorX},{cursorY})）；" +
-                            $"探针的值落在这块 {span}×{span} 的相对格 ({bestCol - R},{bestRow - R})，残差 {bestErr:F4} ⇒ {verdict}";
-                    }
+                    if (!session.ReadRenderTargetInfo(out var rtCells) || rtCells.SwapWidth == 0 || rtCells.SwapHeight == 0)
+                        throw new InvalidOperationException("同格断言前置：读不到 RenderTargetInfo（缓冲尺寸为 0）");
+                    var bufferW = (int)rtCells.SwapWidth;
+                    var bufferH = (int)rtCells.SwapHeight;
 
                     foreach (var cand in candidates)
                     {
-                        var m = MapPointerToVideoPixel(surface, session, cand.Local);
-                        if (m is null) continue;
-                        if (!session.TryReadPixelAtSource(m.Value.X, m.Value.Y, out var ps)) continue;
-                        // 纯黑点不参与：读不出差异，只会稀释结果（本素材正中心实测纯黑）
-                        if (Math.Max(ps.R, Math.Max(ps.G, ps.B)) <= 0.02) continue;
+                        // 光标必须落在视频内容区内：黑边没有源画面，放大镜在那里也只该显示边框。
+                        // 这里只用返回值的 null 性（坐标本身不再参与比对，理由见下方同格断言）。
+                        if (MapPointerToVideoPixel(surface, session, cand.Local) is null) continue;
 
                         // ⚠ 必须跨过放大镜自身的采样节流（MagnifierOverlay.MinReadIntervalMs = 33ms）。
                         // 九宫格是连续同步采样的，若不等就调 UpdateAt，回读会被节流直接丢弃，
-                        // 放大镜返回的仍是**上一点**的像素 ⇒ 与探针必然不一致，
-                        // 表现为"第 2 个点开始全错"这种极具误导性的失败（实为测试写法的锅，
-                        // 不是坐标公式错）。间隔取 40ms 留出余量。
+                        // 放大镜返回的仍是**上一点**的像素。间隔取 40ms 留出余量。
                         await System.Threading.Tasks.Task.Delay(40);
                         Magnifier.UpdateAt(surface, cand.Local, scale);
                         if (!Magnifier.TryGetCenterSample(out var mr, out var mg, out var mb))
                             throw new InvalidOperationException(
-                                $"放大镜在 {cand.Name} 无采样：探针有值而放大镜拿不到像素（采样路径已失效）");
+                                $"{cand.Name}：放大镜无采样（采样路径已失效）");
 
-                        var d = Math.Max(Math.Abs(mr - ps.R),
-                                 Math.Max(Math.Abs(mg - ps.G), Math.Abs(mb - ps.B)));
+                        // ⚠ 2026-10-24 修正：本判据原先把「放大镜中心格」与「TryReadPixelAtSource 的结果」
+                        // 逐值比对并要求差 ≤ 0.02 —— 这两者**语义不同**，等价关系不成立：
+                        //   · 放大镜中心格 = 光标所在的那个**后台缓冲格**；
+                        //   · TryReadPixelAtSource = 光标所在的**片源像素格**的代表色。
+                        // 上采样时一个片源像素覆盖 destWidth/videoWidth（本机 640→1995 ≈ 3.1）个缓冲格，
+                        // 光标落在其中任一格，两侧本就可以不同 ⇒ 该判据在放大场景下**必然假红**。
+                        // 这正是 2026-10-14 起稳定失败、差值随素材与窗口尺寸漂移（0.4235→0.4941）、
+                        // 且邻域取证恒报「格差 ±1~2」的成因：量化相位差，不是取值链路缺陷。
+                        //
+                        // 真正该成立且可判伪的等价关系只有一条：
+                        //   **放大镜中心格显示的值 == 内核在同一缓冲格上独立回读的值**。
+                        // 它不是「自己和自己比」：放大镜那份来自它缓存的 12×12 区域回读，
+                        // 这里是一次全新的单格回读。两者不等 ⇒ 放大镜缓存的格与它自报的采样窗口对不上
+                        // （grid 记录错 / 缓存过期 / 画中心格用的 half 与 ZoomGrid/2 不同源），是真缺陷；
+                        // 而旧判据在单色块素材上还会把它漏掉。
+                        var (gridLeft, gridTop, cursorPxX, cursorPxY) = Magnifier.SampleWindowForSelfTest;
+                        if (gridLeft < 0 || gridTop < 0)
+                            throw new InvalidOperationException(
+                                $"{cand.Name}：放大镜没有可信采样窗口（grid=({gridLeft},{gridTop})），同格断言无法执行");
+                        const int CenterHalf = MagnifierOverlay.ZoomGrid / 2;
+                        var centerX = gridLeft + CenterHalf;
+                        var centerY = gridTop + CenterHalf;
+
+                        // 钉住「光标物理像素 → 采样窗口」这一环：只有贴边钳制（光标距缓冲边缘 < ZoomGrid/2）
+                        // 才允许窗口偏离光标格，且偏离量必须恰是钳制量。
+                        // 窗口左上 = 光标格 − half（贴边时钳到 [0, 缓冲−网格]），中心格 = 左上 + half。
+                        // 第一次改写时把这里写成「光标格 + half」，实跑当场红在 (498,280) vs (504,286) ——
+                        // 那是我推导期望值时漏了减半窗，放大镜本身的行为一直是对的。
+                        var expectLeftX = Math.Clamp(cursorPxX - CenterHalf, 0, Math.Max(0, bufferW - MagnifierOverlay.ZoomGrid));
+                        var expectLeftY = Math.Clamp(cursorPxY - CenterHalf, 0, Math.Max(0, bufferH - MagnifierOverlay.ZoomGrid));
+                        var expectX = expectLeftX + CenterHalf;
+                        var expectY = expectLeftY + CenterHalf;
+                        if (centerX != expectX || centerY != expectY)
+                            throw new InvalidOperationException(
+                                $"{cand.Name}：放大镜采样窗口与光标格不对应 —— 窗口=({gridLeft},{gridTop})，" +
+                                $"中心格 ({centerX},{centerY})，按光标物理像素 ({cursorPxX},{cursorPxY}) 应为 ({expectX},{expectY})");
+
+                        var cell = new float[4];
+                        if (!session.TryReadPixelRegion(centerX, centerY, 1, 1, cell, out _))
+                            throw new InvalidOperationException(
+                                $"{cand.Name}：同格回读失败（缓冲格 ({centerX},{centerY})）");
+                        // 纯黑点不参与：读不出差异，只会稀释结果（本素材正中心实测纯黑）
+                        if (Math.Max(cell[0], Math.Max(cell[1], cell[2])) <= 0.02) continue;
+
+                        var d = Math.Max(Math.Abs(cell[0] - mr),
+                                 Math.Max(Math.Abs(cell[1] - mg), Math.Abs(cell[2] - mb)));
                         compared++;
                         if (compared == 1 || d > worst) { worst = d; worstAt = cand.Name; }
                         if (d > 0.02)
                             throw new InvalidOperationException(
-                                $"放大镜与探针在 {cand.Name} 不一致（差 {d:F4}）：" +
-                                $"放大镜=({mr:F3},{mg:F3},{mb:F3}) 探针=({ps.R:F3},{ps.G:F3},{ps.B:F3})" +
-                                DescribeSampleOffset(ps.R, ps.G, ps.B) +
-                                "（§2.2 那一族缺陷的形状是「中心格等值却报不一致」或「邻域里根本没有」；" +
-                                "取证说「格差 (dx,dy)」则属源域截断与缓冲格号的相位差，见 #13 的口径）");
+                                $"放大镜中心格与同格回读不一致（{cand.Name}，差 {d:F4}）：" +
+                                $"放大镜=({mr:F3},{mg:F3},{mb:F3}) 同格回读=({cell[0]:F3},{cell[1]:F3},{cell[2]:F3})" +
+                                $"@ 缓冲格 ({centerX},{centerY})｜光标物理像素 ({cursorPxX},{cursorPxY}) " +
+                                $"采样窗 ({gridLeft},{gridTop})" +
+                                "｜理论上必须同格同值 ⇒ 放大镜缓存与自报窗口对不上（grid 记错/缓存过期/half 不同源）");
                     }
 
                     if (compared == 0)
@@ -1972,15 +1982,18 @@ public partial class MainWindow : Window
                         $" ⇒ 原点可动区间 横 {liveX}px / 纵 {liveY}px（期望 = 拟合盒 " +
                         $"{fit.DestWidth}x{fit.DestHeight}）");
 
-                    // 仪表自证 ①：pan 增大时原点必须**单调不增**（内核是"视口位置"语义）。
-                    // 哪天它变成同向，ViewPan 里那个负号就错了 —— 这条先红，
-                    // 而不是等用户再报一次"方向反了"。
+                    // 仪表自证 ①：pan 增大时原点必须**单调不减**。
+                    // 内核 VideoRenderer.cpp:8217-8222 已把语义定为 "pan is positive = the picture
+                    // moves right/down"（旧符号会让拖动把画面推离光标，上游为此专门翻了号）。
+                    // ⚠ 2026-10-24：这条断言原先是反的（要求单调不增）。它在旧内核上成立，
+                    // 换到现内核后就把**正确行为**判成失败 —— 判据跟着产品一起漂，比不判更糟。
+                    // 实测自证：pan −1→+1 时原点 (−1995,−1122)→(0,0)，量程 1995×1122 == 拟合盒。
                     for (var i = 1; i < sweep.Count; i++)
-                        if (sweep[i].X > sweep[i - 1].X || sweep[i].Y > sweep[i - 1].Y)
+                        if (sweep[i].X < sweep[i - 1].X || sweep[i].Y < sweep[i - 1].Y)
                             throw new InvalidOperationException(
-                                $"单路平移方向变了：pan {sweep[i - 1].Pan:0.0}→{sweep[i].Pan:0.0} 时原点 " +
-                                $"({sweep[i - 1].X},{sweep[i - 1].Y})→({sweep[i].X},{sweep[i].Y}) 反而增大 ⇒ " +
-                                "内核已不是【视口位置】语义，ViewPan 的负号要跟着改");
+                                $"单路平移方向反了：pan {sweep[i - 1].Pan:0.0}→{sweep[i].Pan:0.0} 时原点 " +
+                                $"({sweep[i - 1].X},{sweep[i - 1].Y})→({sweep[i].X},{sweep[i].Y}) 反而减小 ⇒ " +
+                                "内核是【pan 正 = 画面右下移】语义，而这里观测到反号；ViewPan 的符号要跟着改");
 
                     // 仪表自证 ②：量程必须真的放开了。内核退回夹负原点的写法时跨度恒为 0
                     // （2026-09-26 实测就是这个形状），所以这条判红即"拖不动"复现。
@@ -2137,7 +2150,7 @@ public partial class MainWindow : Window
                     _sync.SetViewTransform(below, 0f, 0f);
                     await WaitForPresentedAsync(1500);
                     var okBelow = panSession.ReadRenderTargetInfo(out var atBelow);
-                    // 平移在黑边里走得动吗：pan=+1 应贴拟合盒左沿，pan=−1 应贴右沿。
+                    // 平移在黑边里走得动吗：pan 正 = 画面右移（上游 2026-10-24 语义）⇒ pan=+1 应贴拟合盒右沿，pan=−1 应贴左沿。
                     _sync.SetViewTransform(below, 1f, 0f);
                     await WaitForPresentedAsync(1500);
                     var okLeft = panSession.ReadRenderTargetInfo(out var atLeft);
@@ -2162,11 +2175,11 @@ public partial class MainWindow : Window
                                 $"zoom={below} 没有真的缩小：Dest {atBelow.DestWidth}×{atBelow.DestHeight}，" +
                                 $"期望 ≈{wantW:0}×{wantH:0}（z=1 时 {atFit.DestWidth}×{atFit.DestHeight}）" +
                                 " ⇒ 内核仍把 z≤1 当 no-op（需要含『|z−1|>1e-4 才跳过』那段的 API 16 内核）");
-                        if (Math.Abs(atLeft.DestX - atFit.DestX) > 2 ||
-                            Math.Abs(atRight.DestX - (atFit.DestX + travelWant)) > 2)
+                        if (Math.Abs(atLeft.DestX - (atFit.DestX + travelWant)) > 2 ||
+                            Math.Abs(atRight.DestX - atFit.DestX) > 2)
                             throw new InvalidOperationException(
-                                $"缩小态的平移量程不对：pan=+1 原点 {atLeft.DestX}（期望贴左 {atFit.DestX}）、" +
-                                $"pan=−1 原点 {atRight.DestX}（期望贴右 {atFit.DestX + travelWant:0}）" +
+                                $"缩小态的平移量程不对：pan=+1 原点 {atLeft.DestX}（期望贴右 {atFit.DestX + travelWant:0}）、" +
+                                $"pan=−1 原点 {atRight.DestX}（期望贴左 {atFit.DestX}）" +
                                 " ⇒ 量程没取绝对值（max(·,0) 把 z<1 吞成 0），或原点区间在 z<1 时反向");
                         if (atMin.DestWidth < 1 || atMin.DestWidth >= atFit.DestWidth)
                             throw new InvalidOperationException(

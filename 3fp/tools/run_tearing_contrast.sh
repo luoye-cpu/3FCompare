@@ -10,7 +10,7 @@ cd "$ROOT/build" || exit 1
 L="$ROOT/patches/vfr-work-20261016/logs"
 export TMP="$ROOT/build/_wintmp" TEMP="$TMP" TMPDIR="$TMP"
 mkdir -p "$TMP"
-MEDIA='C:\PLAN\3FCompare\testmedia\media\real\real_720p_h264_derived.mp4'
+MEDIA='C:\PLAN\3FCompare\tests\media\video\real\real_720p_h264_derived.mp4'
 for i in 1 2; do
   echo "=== vrr run $i $(date +%H:%M:%S) ==="
   FPT_HOLD_TRACE=1 PCP_CONTENT_FPS=60 PCP_TEARING=1 PCP_POLL_MS=1 \

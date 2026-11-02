@@ -16,7 +16,7 @@ import capture as cap  # noqa: E402
 DUMPS = HERE
 EXE = os.path.join(REPO, "src", "3FCompare", "bin", "Debug", "net11.0-windows",
                    "3FCompare.exe")
-MEDIA = os.path.join(REPO, "testmedia", "media", "real", "real_4k_h264_60m.mp4")
+MEDIA = os.path.join(REPO, "tests", "media", "video", "real", "real_4k_h264_60m.mp4")
 TAG = sys.argv[1] if len(sys.argv) > 1 else "dump"
 MAXRUNS = int(sys.argv[2]) if len(sys.argv) > 2 else 6
 WANT = int(sys.argv[3]) if len(sys.argv) > 3 else 2

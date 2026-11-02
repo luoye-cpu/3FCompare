@@ -3,7 +3,7 @@
 # 历史基线：2 路 4K，20s 预算 3 次 = 1 过 2 崩；25s 预算 2 次 = 0 过 2 崩（约 50% 崩溃率）
 # 判定：10 次全过 ⇒ 若崩溃率仍为 50%，连续 10 次全过的概率仅 0.098%
 APP="/c/PLAN/3FCompare/src/3FCompare/bin/Release/net11.0-windows/3FCompare.exe"
-MEDIA="C:/PLAN/3FCompare/testmedia/media/real"
+MEDIA="C:/PLAN/3FCompare/tests/media/video/real"
 LOG="/c/PLAN/3FCompare/.3fc_verify_20260917"
 mkdir -p "$LOG"
 SUM="$LOG/summary.txt"

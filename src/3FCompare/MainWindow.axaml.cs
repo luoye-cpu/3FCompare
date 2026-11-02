@@ -671,6 +671,9 @@ public partial class MainWindow : Window
             case 2: // HDR
                 mode = ColorMode.MapToHdr;
                 break;
+            case 3: // 直通：原始 HDR 不做色调映射（内核 RawHdrAsSdr）
+                mode = ColorMode.RawHdrAsSdr;
+                break;
             default: // SDR
                 mode = ColorMode.MapToSdr;
                 break;
@@ -1542,6 +1545,11 @@ public partial class MainWindow : Window
     // 选中路 RTInfo 用于状态栏诊断
     private RenderTargetInfo? _lastRtInfo;
 
+    // 色彩档降级同步：记住"选了 HDR 但交换链不是 HDR"第一次被看到的时刻。
+    // 开播瞬间内核会先降再升（2→0→2，实测 27ms），所以必须连续观察到
+    // 一段时间才承认降级，否则 chip 会被瞬态永久改写成 SDR。
+    private DateTime? _colorDemotedSeenAt;
+
     /// <summary>选中路的像素可信度（docs/26 D1）。由 <see cref="UpdateStatusInfo"/> 写入，
     /// <see cref="UpdateStatusView"/> 展示；不可用时 Tier 为 Unknown（不展示）。</summary>
     private PixelFidelityResult _lastFidelity;
@@ -1667,6 +1675,7 @@ public partial class MainWindow : Window
                 if (rt.DestWidth > 0)
                     sb.Append($" | V:{rt.DestX},{rt.DestY} {rt.DestWidth}x{rt.DestHeight}");
                 sb.Append($" | bpp:{rt.OutputBitDepth} {(rt.Hdr ? "HDR" : "SDR")}");
+                SyncColorChipToActual(rt.Hdr);
             }
         }
         else
@@ -1721,6 +1730,30 @@ public partial class MainWindow : Window
     /// <summary>状态栏右区：选中路渲染分辨率 + 当前缩放。
     /// 主流播放器/编辑器（PotPlayer 状态栏、Premiere Program Monitor 信息条）都在右下角常驻
     /// 这两项；此前它们混在中间那串诊断文本里，视线要横扫整条状态栏。</summary>
+    /// <summary>UI 跟随实际输出：用户选了 HDR、内核在非 HDR 显示上降回 SDR 时，
+    /// chip 不能继续写着 HDR。只改显示（<see cref="TransportBar.SetColorMode"/> 不发事件），
+    /// 不重写引擎请求；升回去（换到 HDR 屏）不改回，等用户自己再选。</summary>
+    private void SyncColorChipToActual(bool actualHdr)
+    {
+        if (actualHdr || _transport.CurrentColorMode != 2)
+        {
+            _colorDemotedSeenAt = null;
+            return;
+        }
+        if (_colorDemotedSeenAt is { } seen)
+        {
+            if ((DateTime.UtcNow - seen).TotalMilliseconds < 1500) return;
+            _colorDemotedSeenAt = null;
+            _transport.SetColorMode(1); // 1 = SDR（映射 SDR）
+            return;
+        }
+        // 状态刷新只在状态事件时发生：降级那一下之后可能再也没有下一次评估，
+        // 所以自己安排一次延迟复检（瞬态降级到那时已恢复，会走上面的清零分支）。
+        _colorDemotedSeenAt = DateTime.UtcNow;
+        _ = System.Threading.Tasks.Task.Delay(1600).ContinueWith(_ =>
+            Avalonia.Threading.Dispatcher.UIThread.Post(UpdateStatusInfo));
+    }
+
     private void UpdateStatusView()
     {
         var parts = new System.Collections.Generic.List<string>(2);

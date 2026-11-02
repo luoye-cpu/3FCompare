@@ -144,7 +144,7 @@ static std::string MediaPath()
     const char* m = std::getenv("RPE_MEDIA");
     return (m != nullptr && *m != '\0')
         ? std::string(m)
-        : std::string("C:\\PLAN\\3FCompare\\testmedia\\media\\real\\real_4k_hevc_hdr10_60m.mp4");
+        : std::string("C:\\PLAN\\3FCompare\\tests\\media\\video\\real\\real_4k_hevc_hdr10_60m.mp4");
 }
 static const std::string kMedia = MediaPath();
 

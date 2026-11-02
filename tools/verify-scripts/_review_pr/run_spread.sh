@@ -7,7 +7,7 @@ ROUNDS="$1"; shift
 ROOT="C:/PLAN/3FCompare"
 BIN="$ROOT/src/3FCompare/bin/Debug/net11.0-windows"
 OUT="$ROOT/.review_pr/gpu_spread"
-VIDEO="$ROOT/testmedia/media/real/real_4k_h264_60m.mp4"
+VIDEO="$ROOT/tests/media/video/real/real_4k_h264_60m.mp4"
 LOG="$BIN/logs/app-2026-09-19.log"
 CSV="$OUT/spread2.csv"
 

@@ -187,7 +187,7 @@ def main():
     ap.add_argument("--strip", type=int, default=220, help="抓取的底部条带高度（物理像素）")
     ap.add_argument("--push-down-class", action="append", default=[],
                     help="临时压底的窗口 class（可重复），例如 Chrome_WidgetWin_1")
-    ap.add_argument("--out-dir", default=".3fc_dumps")
+    ap.add_argument("--out-dir", default="tests/output/tmp")
     args = ap.parse_args()
 
     hits = find_hwnd(args.title)

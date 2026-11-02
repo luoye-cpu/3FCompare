@@ -3,7 +3,7 @@
 set -u
 BIN='C:\PLAN\3FCompare\.review_pr\player_env\fff\FFF.Player.Tests\bin\Release\net10.0-windows10.0.26100.0'
 OUT='C:\PLAN\3FCompare\.review_pr\pr_wt\final_tests'
-MEDIA='C:\PLAN\3FCompare\testmedia\media\real\real_4k_h264_60m.mp4'
+MEDIA='C:\PLAN\3FCompare\tests\media\video\real\real_4k_h264_60m.mp4'
 
 for i in 1 2; do
   ( cd "$BIN" && ./FFF.Player.Tests.exe --startup-regression "$MEDIA" ) \

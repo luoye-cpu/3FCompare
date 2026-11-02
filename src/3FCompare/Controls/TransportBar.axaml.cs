@@ -24,7 +24,7 @@ public partial class TransportBar : UserControl
     private static readonly double[] Speeds = { 1.0, 2.0, 4.0 };
 
     private int _speedIndex;      // Speeds 下标；0 = 1.0×
-    private int _colorIndex;      // 0=Auto,1=SDR,2=HDR
+    private int _colorIndex;      // 0=Auto,1=SDR,2=HDR,3=直通
 
     /// <summary>播放/暂停图标（docs/31 阶段 4）：<see cref="SetPlaying"/> 只换几何，不换控件。</summary>
     private Path? _playPauseIcon;
@@ -35,7 +35,7 @@ public partial class TransportBar : UserControl
     public event EventHandler? AddClicked;
     public event EventHandler? RemoveClicked;
     public event EventHandler<double>? SpeedChanged;
-    public event EventHandler<int>? ColorModeChanged;      // 0=Auto,1=SDR,2=HDR
+    public event EventHandler<int>? ColorModeChanged;      // 0=Auto,1=SDR,2=HDR,3=直通
 
     public double CurrentSpeed => BtnPlayPause.Tag is double d ? d : 1.0;
     public int CurrentColorMode => _colorIndex;
@@ -83,7 +83,8 @@ public partial class TransportBar : UserControl
         var w = e.NewSize.Width;
         if (w <= 0) return;
         TextInfo.IsVisible = w >= WideThreshold;
-        ColorSlot.Width = w >= WideThreshold ? 172 : w >= MediumThreshold ? 132 : 104;
+        // 四档候选行：宽/中/窄三档分别给每格 55/41/30px，"自动/直通" 在窄档也放得下
+        ColorSlot.Width = w >= WideThreshold ? 232 : w >= MediumThreshold ? 176 : 132;
         ChipSpeed.Width = w >= MediumThreshold ? 82 : 68;
     }
 
@@ -112,6 +113,7 @@ public partial class TransportBar : UserControl
         BtnColorAuto.Content = ColorLabel(0);
         BtnColorSdr.Content = ColorLabel(1);
         BtnColorHdr.Content = ColorLabel(2);
+        BtnColorPass.Content = ColorLabel(3);
         UpdateColorChip(); // chip 常显文案也要随语言切换刷新
     }
 
@@ -190,12 +192,14 @@ public partial class TransportBar : UserControl
     {
         0 => LanguageManager.T("Color_Auto"),
         1 => "SDR",
+        3 => LanguageManager.T("Color_Passthrough"),
         _ => "HDR",
     };
 
     private void OnColorChipClick(object? sender, RoutedEventArgs e) => SetColorChoicesOpen(true);
     private void OnColorAutoClick(object? sender, RoutedEventArgs e) => PickColor(0);
     private void OnColorSdrClick(object? sender, RoutedEventArgs e) => PickColor(1);
+    private void OnColorPassClick(object? sender, RoutedEventArgs e) => PickColor(3);
     private void OnColorHdrClick(object? sender, RoutedEventArgs e) => PickColor(2);
 
     private void SetColorChoicesOpen(bool open)
@@ -220,6 +224,7 @@ public partial class TransportBar : UserControl
         PaintChoice(BtnColorAuto, _colorIndex == 0);
         PaintChoice(BtnColorSdr, _colorIndex == 1);
         PaintChoice(BtnColorHdr, _colorIndex == 2);
+        PaintChoice(BtnColorPass, _colorIndex == 3);
     }
 
     private static void PaintChoice(Button b, bool selected)
@@ -228,10 +233,10 @@ public partial class TransportBar : UserControl
         else b.ClearValue(Button.BackgroundProperty);
     }
 
-    /// <summary>设置色彩模式（0=Auto,1=SDR,2=HDR），不触发事件。</summary>
+    /// <summary>设置色彩模式（0=Auto,1=SDR,2=HDR,3=直通），不触发事件。</summary>
     public void SetColorMode(int index)
     {
-        if (index is < 0 or > 2 || index == _colorIndex) return;
+        if (index is < 0 or > 3 || index == _colorIndex) return;
         _colorIndex = index;
         UpdateColorChip();
     }

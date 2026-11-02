@@ -36,7 +36,7 @@ FATAL = {0xC0000005, 0xC000001D, 0xC0000006, 0xC0000094, 0xC0000096,
 
 EXE = os.path.join(REPO, "src", "3FCompare", "bin", "Debug", "net11.0-windows",
                    "3FCompare.exe")
-MEDIA = os.path.join(REPO, "testmedia", "media", "real", "real_4k_h264_60m.mp4")
+MEDIA = os.path.join(REPO, "tests", "media", "video", "real", "real_4k_h264_60m.mp4")
 
 
 def reader_for(hp):

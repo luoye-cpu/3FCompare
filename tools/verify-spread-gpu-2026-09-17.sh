@@ -11,7 +11,7 @@
 set -u
 BIN="/c/PLAN/3FCompare/src/3FCompare/bin/Release/net11.0-windows"
 APP="$BIN/3FCompare.exe"
-MEDIA="C:/PLAN/3FCompare/testmedia/media/real/real_4k_h264_60m.mp4"
+MEDIA="C:/PLAN/3FCompare/tests/media/video/real/real_4k_h264_60m.mp4"
 LOG="/c/PLAN/3FCompare/.3fc_verify_20260917"
 SUM="$LOG/spread_gpu_summary.txt"
 PAIRS=${PAIRS:-8}

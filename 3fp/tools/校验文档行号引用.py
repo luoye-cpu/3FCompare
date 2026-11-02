@@ -103,12 +103,11 @@ SOURCE_ROOTS = [
 # 只跳过真正的构建产物目录，以及**点开头的缓存/快照目录**（`.3fc_dumps`、
 # `.qoder`、`.vs` 这些整棵树都是别处的副本，拿它当"现行代码"会把行号读歪）。
 SKIP_DIRS = {".git", "node_modules", "bin", "obj", "publish", "build", "x64",
-             ".vs", "packages", "testmedia", "kit", "3fc-backups", "samples",
-             "_quarantine_20260924"}
+             ".vs", "packages", "kit", "3fc-backups", "samples"}
 
 
 def _skip_dir(name):
-    return name in SKIP_DIRS or name.startswith(".")
+    return name in SKIP_DIRS or name.startswith(".") or name.startswith("_quarantine_")
 
 # 已知不在本仓、且**引用本身是合理的**文件：不视为缺陷。
 # 每条都要写明为什么可以缺席，避免这里变成"消音名单"。

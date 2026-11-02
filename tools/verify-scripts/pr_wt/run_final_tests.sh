@@ -2,7 +2,7 @@
 # 实机测试：干净重建后的内核，跑 3 路真实素材 + 托管侧逻辑回归
 set -u
 BIN='C:\PLAN\3FCompare\.review_pr\bin_a11'
-MEDIA='C:\PLAN\3FCompare\testmedia\media\real'
+MEDIA='C:\PLAN\3FCompare\tests\media\video\real'
 LOGDIR='C:\PLAN\3FCompare\.review_pr\pr_wt\final_tests'
 mkdir -p "$LOGDIR"
 

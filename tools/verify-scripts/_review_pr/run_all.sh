@@ -5,8 +5,8 @@ set -u
 ROOT="/c/PLAN/3FCompare"
 BIN="$ROOT/src/3FCompare/bin/Debug/net11.0-windows"
 OUT="$ROOT/.review_pr/verify29"
-MEDIA4K="C:/PLAN/3FCompare/testmedia/media/real/real_4k_h264_60m.mp4"
-MEDIA4K_HEVC="C:/PLAN/3FCompare/testmedia/media/real/real_4k_hevc10_60m.mp4"
+MEDIA4K="C:/PLAN/3FCompare/tests/media/video/real/real_4k_h264_60m.mp4"
+MEDIA4K_HEVC="C:/PLAN/3FCompare/tests/media/video/real/real_4k_hevc10_60m.mp4"
 SUMMARY="$OUT/summary.tsv"
 
 mkdir -p "$OUT"
@@ -76,7 +76,7 @@ done
 
 # ── 5. 补充：其它 4K 编码格式 comparemodetest 3 路 × 1（覆盖解码器多样性）──
 for m in real_4k_hevc10_60m real_4k_hevc_hdr10_60m real_4k_av1_10bit_60m; do
-  run_one "comparemodetest_3r_${m}" "cm3x" "1" 300 --comparemodetest "C:/PLAN/3FCompare/testmedia/media/real/${m}.mp4" 3
+  run_one "comparemodetest_3r_${m}" "cm3x" "1" 300 --comparemodetest "C:/PLAN/3FCompare/tests/media/video/real/${m}.mp4" 3
 done
 
 echo "════ 结束：$(date +%F' '%T) ════"

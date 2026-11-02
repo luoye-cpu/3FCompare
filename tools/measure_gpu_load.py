@@ -7,7 +7,7 @@
 用法：
     python tools/measure_gpu_load.py --label 集中 \
         -- "C:/PLAN/3FCompare/src/3FCompare/bin/Release/net11.0-windows/3FCompare.exe" \
-           --multitest "C:/PLAN/3FCompare/testmedia/media/real/real_4k_h264_60m.mp4" 4 25
+           --multitest "C:/PLAN/3FCompare/tests/media/video/real/real_4k_h264_60m.mp4" 4 25
 
     FC_SPREAD_GPUS=AUTO  python tools/measure_gpu_load.py --label 分散 -- ...
 

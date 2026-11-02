@@ -109,13 +109,27 @@ public class ColorTransformModuleTests
     {
         // 真源是模块自己那份未公开的 ABI 契约头（不进本仓测试路径），
         // 这里按 x64 C 对齐规则独立复算一遍：4+4 头之后是指针（8 对齐），
-        // 于是三个结构都是 32 字节、无空洞。
-        Assert.Equal(32, Marshal.SizeOf<FffColorTransformInput>());
+        // 于是原布局 32 字节无空洞；追加字段 configRecord(8)/configRecordSize(8)/
+        // flags(4)/reserved(4) 依次排在 FrameIndex 之后，总计 56。
+        Assert.Equal(56, Marshal.SizeOf<FffColorTransformInput>());
         Assert.Equal(0, Marshal.OffsetOf<FffColorTransformInput>(nameof(FffColorTransformInput.Size)).ToInt32());
         Assert.Equal(4, Marshal.OffsetOf<FffColorTransformInput>(nameof(FffColorTransformInput.Version)).ToInt32());
         Assert.Equal(8, Marshal.OffsetOf<FffColorTransformInput>(nameof(FffColorTransformInput.Metadata)).ToInt32());
         Assert.Equal(16, Marshal.OffsetOf<FffColorTransformInput>(nameof(FffColorTransformInput.MetadataSize)).ToInt32());
         Assert.Equal(24, Marshal.OffsetOf<FffColorTransformInput>(nameof(FffColorTransformInput.FrameIndex)).ToInt32());
+        Assert.Equal(32, Marshal.OffsetOf<FffColorTransformInput>(nameof(FffColorTransformInput.ConfigRecord)).ToInt32());
+        Assert.Equal(40, Marshal.OffsetOf<FffColorTransformInput>(nameof(FffColorTransformInput.ConfigRecordSize)).ToInt32());
+        Assert.Equal(48, Marshal.OffsetOf<FffColorTransformInput>(nameof(FffColorTransformInput.Flags)).ToInt32());
+        Assert.Equal(52, Marshal.OffsetOf<FffColorTransformInput>(nameof(FffColorTransformInput.Reserved)).ToInt32());
+
+        // 三个尺寸常量与结构互相咬合：模块按 size 分层读（32 旧宿主/48 带配置记录/
+        // 56 现行），这里钉住的就是这条分层线的三个刻度。
+        Assert.Equal(32, ColorTransformAbi.InputMinimumSize);
+        Assert.Equal(48, ColorTransformAbi.InputConfigSize);
+        Assert.Equal(56, ColorTransformAbi.InputExtendedSize);
+        Assert.Equal(56, Marshal.SizeOf<FffColorTransformInput>());
+        Assert.Equal(1u, ColorTransformAbi.FlagElPreApplied);
+        Assert.Equal(9, ColorTransformAbi.ConfigRecordSize);
 
         Assert.Equal(32, Marshal.SizeOf<FffColorTransformOutput>());
         Assert.Equal(12, Marshal.OffsetOf<FffColorTransformOutput>(nameof(FffColorTransformOutput.PayloadSize)).ToInt32());

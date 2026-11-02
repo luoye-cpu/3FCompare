@@ -27,8 +27,8 @@ OUT="$ROOT/3fp/samples/media"
 WOUT='C:\PLAN\3FCompare\3fp\samples\media'
 TMPD="$ROOT/3fp/build/sampletmp"
 WTMP='C:\PLAN\3FCompare\3fp\build\sampletmp'
-HDR_VIDEO="$ROOT/testmedia/media/real/real_4k_hevc_hdr10_60m.mp4"
-WHDR='C:\PLAN\3FCompare\testmedia\media\real\real_4k_hevc_hdr10_60m.mp4'
+HDR_VIDEO="$ROOT/tests/media/video/real/real_4k_hevc_hdr10_60m.mp4"
+WHDR='C:\PLAN\3FCompare\tests\media\video\real\real_4k_hevc_hdr10_60m.mp4'
 
 VERIFY_ONLY=0
 [ "${1:-}" = "--verify" ] && VERIFY_ONLY=1

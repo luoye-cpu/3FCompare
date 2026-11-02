@@ -153,9 +153,9 @@ internal struct Fff3FpSnapshot
     // 并被内核的 size 闸门直接拒收。守护：SnapshotLayoutTests.cs 逐字段对撞，删一行即判红。
     public uint HdrDpProfile;
     public uint HdrDpLevel;
-    // 按内核头的原始大小写照拼（hasHDRdpRpu / hasHDRdpEnhancementLayer）：镜像与内核头逐字段
+    // 按内核头的原始大小写照拼（hasHdrDpMetadata / hasHDRdpEnhancementLayer）：镜像与内核头逐字段
     // 对撞靠"首字母大写"这一套唯一映射，写成 HdrDp 会让映射失配。
-    public uint HasHDRdpRpu;
+    public uint HasHdrDpMetadata;
     public uint HasHDRdpEnhancementLayer;
     public uint HdrDpEnhancementLayer;
     public uint DynamicHdrMetadataActive;

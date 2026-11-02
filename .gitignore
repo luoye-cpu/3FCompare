@@ -65,23 +65,26 @@ third_party/fff_project/
 # LakeUI 是**目录联接**（指向 third_party/LakeUI），宿主构建才需要它。
 # 不加这条的话 git add -A 会顺着联接把第三方 UI 库纳入主仓（实测会带入 4 条路径）。
 3fp/LakeUI/
-# 样张本体体积大不入库（生成脚本 3fp/samples/tools/ 入库），规则同 testmedia/media/
+# 样张本体体积大不入库（生成脚本 3fp/samples/tools/ 入库），规则同 tests/media/
 3fp/samples/media/
 
-# 测试媒体目录规范（testmedia/）：
-#   media/  测试视频素材（*.mp4 等实际媒体文件，体积大不入库）
-#   tmp/    临时产物（截图/pid/selftest 输出等，可随时删除）
-#   tools/  测试辅助小工具（enumtest 等，入库跟踪）
-#   *.ps1   测试操作脚本（入库跟踪）
-testmedia/media/
-testmedia/tmp/
-
-# 验收 harness 的产物与一次性实验脚本：驱动代码在 tools/ 与 3fp/tools/，跑出来的不入库
+# 测试目录规范（tests/，2026-10-22 由 testmedia/ 归并而来）：
+#   media/          夹具本体（体积大不入库），按类分：
+#                     video/real/         真实片源（Jellyfin 官方库，带 SOURCES.md 溯源）
+#                     video/synthetic/    ffmpeg 合成图案（small/test/vidA/vidB/test_*k_*）
+#                     video/derived/      由 real 派生的帧率夹具（24/240fps）
+#                     video/hdr10plus/    HDR10+ 注入三臂
+#                     elementary/hdrmeta/ 裸 HEVC 流（Vivid/PQ 边数据探针）
+#                     danmaku/            弹幕 xml
+#   output/         验收 harness 产物 + tmp/ 临时件（可随时删；台账按此路径点名，勿改名）
+#   harness/        驱动脚本（入库跟踪）
+#   tools/          测试辅助小探针工程 enumtest/renderbench（入库跟踪）
+tests/media/
 tests/output/
 tests/experiments/
 
-testmedia/tools/*/bin/
-testmedia/tools/*/obj/
+tests/tools/*/bin/
+tests/tools/*/obj/
 
 # 根目录编译残留（手工 cl 编译的产物，勿入库；源文件 3fp/tools/verify_image_mode.cpp 入库）
 /verify_image_mode.obj
@@ -189,6 +192,13 @@ FFF.HDRdp.Test.dll
 /kit/
 /build/
 /.workbuddy/
+# 2026-10-22 补：两个一直在 git status 里挂 ?? 的漏网项——并行 lane 的门禁脚本工作区，
+# 和 3fp/kernel 的活 worktree（整棵项目树副本，绝不会被 add，但漏一条规则就天天污染 status）
+/_3fc_tmp_lane/
+# 2026-10-29 补：AI 字幕成品包（两份，各 ~1 GB，含模型与原生运行时）。
+# 它们是从 _3fc_tmp 里清出来的交付物，不进源码库；要出包走 tools/ai-subtitles。
+/dist/
+/_3fp-ai-subtitles/
 /.3fc_arm64_audit_pe.py
 /.3fc_arm64_audit_pe.py.txt
 /0

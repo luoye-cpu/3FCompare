@@ -3,7 +3,7 @@
 param([int]$Chunk = 0)
 $ErrorActionPreference = 'Continue'
 $probe = Join-Path $PSScriptRoot 'gpu_probe.ps1'
-$video = 'C:\PLAN\3FCompare\testmedia\media\real\real_4k_h264_60m.mp4'
+$video = 'C:\PLAN\3FCompare\tests\media\video\real\real_4k_h264_60m.mp4'
 $sec = 8
 
 $cases = @(

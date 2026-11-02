@@ -33,7 +33,7 @@ public class ViewPanTests
     /// <summary>内核的变换后盒子左沿（相对拟合盒左沿，物理像素）：<c>destination.x − x₀</c>。
     /// <para>抄自 <c>VideoRenderer.cpp:4840-4863</c>：盒子宽 <c>max(1, fitW·z)</c>；原点两端是
     /// <c>0</c> 与 <c>fitW − 盒子宽</c>（谁小谁做下界 —— z&gt;1 时后者在左、z&lt;1 时在右）；
-    /// <c>origin = 区间中点 − pan·|盒子宽 − fitW|/2</c>，再钳回区间。量程取<b>绝对值</b>，
+    /// <c>origin = 区间中点 + pan·|盒子宽 − fitW|/2</c>，再钳回区间。量程取<b>绝对值</b>，
     /// 照旧写 <c>max((z−1)/2·fitW, 0)</c> 的话 z&lt;1 时平移整段死掉（内核旧式就是这么错的）。</para></summary>
     private static double KernelDestLeft(double fitWPhys, double zoom, double pan)
     {
@@ -42,7 +42,7 @@ public class ViewPanTests
         var lo = Math.Min(0.0, farEdge);
         var hi = Math.Max(0.0, farEdge);
         var offset = pan * Math.Abs(zoomed - fitWPhys) / 2.0;
-        return Math.Clamp((lo + hi) / 2.0 - offset, lo, hi);
+        return Math.Clamp((lo + hi) / 2.0 + offset, lo, hi);
     }
 
     /// <summary>源归一化坐标 <c>u</c> 那一点在屏幕上的横坐标（相对拟合盒左沿，物理像素）。
@@ -82,14 +82,15 @@ public class ViewPanTests
         Assert.Equal(dy, movedY, PixTol);
     }
 
-    /// <summary>符号（旧结论仍要钉住）：向右/下拖 ⇒ pan 变<b>小</b>（内核把 pan 当视口位置）。
-    /// 反向拖必须对称。</summary>
+    /// <summary>符号（2026-10-24 上游改语义后钉住）：向右/下拖 ⇒ pan 变<b>大</b>。
+    /// 内核 <code>VideoRenderer.cpp:8217-8222</code> 明确写 "pan is positive = the picture moves right/down"，
+    /// 且注释记录了这次翻转的原因：旧符号让拖动把画面推离光标。反向拖必须对称。</summary>
     [Fact]
-    public void Accumulate_RightAndDownDrag_DecreasesPanSoPictureFollowsCursor()
+    public void Accumulate_RightAndDownDrag_IncreasesPanSoPictureFollowsCursor()
     {
         var (x, y) = ViewPan.Accumulate(0f, 0f, 100, 100, 800, 450, 3.0);
-        Assert.True(x < 0f);
-        Assert.True(y < 0f);
+        Assert.True(x > 0f);
+        Assert.True(y > 0f);
 
         var (rx, ry) = ViewPan.Accumulate(0f, 0f, -100, -100, 800, 450, 3.0);
         Assert.Equal(-x, rx, Tol);
@@ -147,10 +148,10 @@ public class ViewPanTests
         var travel = fitW * (zoom - 1.0) / 2.0; // = 800
 
         var (x, _) = ViewPan.Accumulate(0f, 0f, travel, 0, fitW, 450, zoom);
-        Assert.Equal(-1.0, x, Tol);
+        Assert.Equal(1.0, x, Tol);
 
         var (r, _) = ViewPan.Accumulate(0f, 0f, -travel, 0, fitW, 450, zoom);
-        Assert.Equal(1.0, r, Tol);
+        Assert.Equal(-1.0, r, Tol);
     }
 
     /// <summary>超量拖动停在 <c>[-1,1]</c>；内核 <c>SetViewTransform</c> 对非有限值直接
@@ -159,8 +160,8 @@ public class ViewPanTests
     public void Accumulate_ClampsToUnitRange_NeverOverflows()
     {
         var (x, y) = ViewPan.Accumulate(0.5f, -0.5f, 1e9, -1e9, 800, 450, 3.0);
-        Assert.Equal(ViewPan.Min, x, Tol);
-        Assert.Equal(ViewPan.Max, y, Tol);
+        Assert.Equal(ViewPan.Max, x, Tol);
+        Assert.Equal(ViewPan.Min, y, Tol);
 
         foreach (var bad in new[] { double.NaN, double.PositiveInfinity, double.NegativeInfinity })
         {
@@ -185,12 +186,12 @@ public class ViewPanTests
 
         var (panX, _) = ViewPan.Accumulate(0f, 0f, 100, 0, fitW, 450, zoom);
 
-        Assert.Equal(ViewPan.Min, panX, Tol);                     // 顶到端点
+        Assert.Equal(ViewPan.Max, panX, Tol);                     // 顶到端点（右拖 ⇒ pan 增到 +1）
         Assert.Equal(travel, PictureShift(fitW, zoom, 0, panX), PixTol); // 从居中出发只能再走一个量程
     }
 
     /// <summary>缩小侧（<c>z &lt; 1</c>）的几何契约：盒子必须<b>待在拟合盒之内</b>——原点
-    /// <c>∈ [0, fit − 盒宽]</c>、永不为负（负原点是放大侧的事），pan=+1 贴左、−1 贴右、0 居中。
+    /// <c>∈ [0, fit − 盒宽]</c>、永不为负（负原点是放大侧的事），pan=+1 贴右、−1 贴左、0 居中。
     ///
     /// <para>为什么单独一条：旧内核此时整段跳过变换（盒子恒等拟合盒，量程为 0），而把放大侧的
     /// 区间 <c>[x₀ − (盒宽 − 拟合), x₀]</c> 原样搬过来，在 z&lt;1 时两端<b>反向</b>，
@@ -206,8 +207,8 @@ public class ViewPanTests
         var boxW = Math.Max(1.0, fitW * zoom);
         var maxLeft = fitW - boxW;
 
-        Assert.Equal(0.0, KernelDestLeft(fitW, zoom, 1.0), PixTol);       // pan=+1 ⇒ 盒子贴左，黑边在右
-        Assert.Equal(maxLeft, KernelDestLeft(fitW, zoom, -1.0), PixTol);  // pan=−1 ⇒ 盒子贴右
+        Assert.Equal(maxLeft, KernelDestLeft(fitW, zoom, 1.0), PixTol);  // pan=+1 ⇒ 盒子贴右，黑边在左
+        Assert.Equal(0.0, KernelDestLeft(fitW, zoom, -1.0), PixTol);      // pan=−1 ⇒ 盒子贴左
         Assert.Equal(maxLeft / 2.0, KernelDestLeft(fitW, zoom, 0.0), PixTol); // 居中
 
         for (var pan = -1.0; pan <= 1.0001; pan += 0.25)
@@ -279,24 +280,24 @@ public class ViewPanTests
         // 可达性由**参照**判定（pan 越大那点越往左，故两个端点就是可达区间）：
         // 可达 ⇒ 精确钉住；不可达 ⇒ 必须停在"朝光标方向"的那一端。
         // 写成"顶到边界就只断言在 [-1,1] 内"是没有牙的：不锚点的实现同样停在边界附近，会假绿。
-        var xAtLeft = ScreenXOfSourcePoint(u, fitW, z1, 1.0);   // pan=+1 ⇒ 那点最靠左
-        var xAtRight = ScreenXOfSourcePoint(u, fitW, z1, -1.0); // pan=−1 ⇒ 那点最靠右
+        var xAtLeft = ScreenXOfSourcePoint(u, fitW, z1, -1.0);  // pan=−1 ⇒ 那点最靠左
+        var xAtRight = ScreenXOfSourcePoint(u, fitW, z1, 1.0);  // pan=+1 ⇒ 那点最靠右
         if (cursorX >= xAtLeft - 1e-9 && cursorX <= xAtRight + 1e-9)
             Assert.Equal(cursorX, ScreenXOfSourcePoint(u, fitW, z1, pan1), 1e-3);
         else if (cursorX > xAtRight)
-            Assert.Equal(-1f, pan1, Tol);
-        else
             Assert.Equal(1f, pan1, Tol);
+        else
+            Assert.Equal(-1f, pan1, Tol);
     }
 
-    /// <summary>锚点式的两个已知退化值：居中放大 pan 保持 0；从适配态放大时 <c>pan₁ = 2u − 1</c>
-    /// （右端 ⇒ +1，左端 ⇒ −1）。这两个手算值是对公式最便宜的独立背书。</summary>
+    /// <summary>锚点式的两个已知退化值：居中放大 pan 保持 0；从适配态放大时 <c>pan₁ = 1 − 2u</c>
+    /// （右端 ⇒ −1，左端 ⇒ +1）。这两个手算值是对公式最便宜的独立背书。</summary>
     [Fact]
     public void AnchorPan_HandComputableCases_MatchClosedForm()
     {
         Assert.Equal(0f, ViewPan.AnchorPan(0f, 0.5, 2.0, 4.0), Tol);
-        Assert.Equal(1f, ViewPan.AnchorPan(0f, 1.0, 1.0, 4.0), Tol);
-        Assert.Equal(-1f, ViewPan.AnchorPan(0f, 0.0, 1.0, 4.0), Tol);
+        Assert.Equal(-1f, ViewPan.AnchorPan(0f, 1.0, 1.0, 4.0), Tol);
+        Assert.Equal(1f, ViewPan.AnchorPan(0f, 0.0, 1.0, 4.0), Tol);
         Assert.Equal(0f, ViewPan.AnchorPan(0f, 0.5, 1.0, 4.0), Tol);
     }
 

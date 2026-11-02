@@ -3,7 +3,7 @@
 # 只跑回归项（不含 multitest，那是有已知崩溃的项，另做专项）。
 set -u
 APP="/c/PLAN/3FCompare/src/3FCompare/bin/Release/net11.0-windows/3FCompare.exe"
-MEDIA="C:/PLAN/3FCompare/testmedia/media/real"
+MEDIA="C:/PLAN/3FCompare/tests/media/video/real"
 LOG="/c/PLAN/3FCompare/.3fc_verify_20260917"
 SUM="$LOG/baseline_regress.txt"
 : > "$SUM"

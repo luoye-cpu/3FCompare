@@ -2,7 +2,7 @@
 # Debug 版 magnifybench 对照：<n>
 set -u
 BIN="/c/PLAN/3FCompare/src/3FCompare/bin/Debug/net11.0-windows"
-H264="C:/PLAN/3FCompare/testmedia/media/real/real_4k_h264_60m.mp4"
+H264="C:/PLAN/3FCompare/tests/media/video/real/real_4k_h264_60m.mp4"
 OUT="/c/PLAN/3FCompare/.review_pr/pubtest/debug_mb"
 mkdir -p "$OUT"
 N="${1:-6}"

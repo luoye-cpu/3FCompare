@@ -399,9 +399,13 @@ public sealed class ColorTransformModule : IDisposable
     /// 调用方只需跳过本帧的注入；非 null 才是需要留痕的失败。
     /// 缓冲区不足（<c>TooSmall</c>）按契约不可能发生：容量是按内核结构大小开的。</para>
     /// <para><paramref name="sideData"/> 在内核环里上限 16 KiB/块，且只在本次调用内被借用，
-    /// 所以这里直接按 pinned 指针传，不做中间拷贝。</para></summary>
+    /// 所以这里直接按 pinned 指针传，不做中间拷贝。</para>
+    /// <para><paramref name="configRecord"/> 是可选的第二通道（DV 即 9 字节容器配置记录，
+    /// <c>dv_profile</c> 只住在这里）：本仓泵暂不取流级 type-29 记录，传空即回到
+    /// "模块按 RPU 自身分类"的旧行为；VB 宿主早已供这条通道。</para></summary>
     public bool TryAnalyzeFrame(ReadOnlySpan<byte> sideData, long frameIndex,
-        out ColorTransformTable? table, out string? error)
+        out ColorTransformTable? table, out string? error,
+        ReadOnlySpan<byte> configRecord = default)
     {
         table = null;
         error = null;
@@ -424,6 +428,10 @@ public sealed class ColorTransformModule : IDisposable
                 Metadata = 0,
                 MetadataSize = (ulong)sideData.Length,
                 FrameIndex = unchecked((ulong)frameIndex),
+                ConfigRecord = 0,
+                ConfigRecordSize = (ulong)configRecord.Length,
+                Flags = 0,          // 宿主不预合成 EL 残差 ⇒ 永不走“已合成”合同
+                Reserved = 0,
             };
             var output = new FffColorTransformOutput
             {
@@ -442,8 +450,10 @@ public sealed class ColorTransformModule : IDisposable
             unsafe
             {
                 fixed (byte* raw = sideData)
+                fixed (byte* cfgRaw = configRecord)   // 空 span ⇒ null 指针，与 Size=0 一致
                 {
                     input.Metadata = (nint)raw;
+                    input.ConfigRecord = (nint)cfgRaw;
                     MemoryMarshal.Write(header.Slice(0, inputSize), in input);
                     MemoryMarshal.Write(header.Slice(inputSize, outputSize), in output);
                     // 宿主层的"不得抛"在这里落地一次：模块内部托管不到（原生崩了谁都接不住），

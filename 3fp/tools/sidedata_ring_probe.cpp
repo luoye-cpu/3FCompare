@@ -15,11 +15,11 @@
 // Negative controls run whether or not the fixture carries side data, so a
 // probe with the wrong file still measures the routing. The positive path needs
 // content with frame side data; the two verified on 2026-10-13 are in the repo:
-//   testmedia/media/hdr10plus/real_hdr10plus_rolloff.mp4
+//   tests/media/video/hdr10plus/real_hdr10plus_rolloff.mp4
 //       -> per-frame type 17 (11304 B) and type 11 (88 B), served for frames
 //          0,1,2 then 18,42,66,90,114 -- the gaps show the "first at/after the
 //          cursor" rule, not a per-frame requirement;
-//   testmedia/media/hdrmeta/hdr_vivid_h265_sample.hevc
+//   tests/media/elementary/hdrmeta/hdr_vivid_h265_sample.hevc
 //       -> type 25 (1372 B) at frame 0.
 // Sizes above are the structs sidedata_size_probe measured, so a ring that
 // truncated a blob would show up as a size mismatch here.

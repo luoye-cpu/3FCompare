@@ -11,10 +11,10 @@ $cases = @(
     @{ Name = '720p-cpu';  Media = "$root\build\vidtest\sdr_720p.mp4";                          Decode = 'cpu' },
     @{ Name = '720p-gpu';  Media = "$root\build\vidtest\sdr_720p.mp4";                          Decode = 'gpu' },
     @{ Name = '1080p-hdr-cpu'; Media = "$root\build\vidtest\hdr10_1080p.mp4";                   Decode = 'cpu' },
-    @{ Name = '4k-h264-gpu';  Media = 'C:\PLAN\3FCompare\testmedia\media\real\real_4k_h264_60m.mp4';      Decode = 'gpu' },
-    @{ Name = '4k-av1-cpu';   Media = 'C:\PLAN\3FCompare\testmedia\media\real\real_4k_av1_10bit_60m.mp4'; Decode = 'cpu' },
-    @{ Name = '8k-hevc-gpu';  Media = 'C:\PLAN\3FCompare\testmedia\media\real\real_8k_hevc10_150m.mp4';   Decode = 'gpu' },
-    @{ Name = '8k-av1-gpu';   Media = 'C:\PLAN\3FCompare\testmedia\media\real\real_8k_av1_hdr10_100m.mp4'; Decode = 'gpu' }
+    @{ Name = '4k-h264-gpu';  Media = 'C:\PLAN\3FCompare\tests\media\video\real\real_4k_h264_60m.mp4';      Decode = 'gpu' },
+    @{ Name = '4k-av1-cpu';   Media = 'C:\PLAN\3FCompare\tests\media\video\real\real_4k_av1_10bit_60m.mp4'; Decode = 'cpu' },
+    @{ Name = '8k-hevc-gpu';  Media = 'C:\PLAN\3FCompare\tests\media\video\real\real_8k_hevc10_150m.mp4';   Decode = 'gpu' },
+    @{ Name = '8k-av1-gpu';   Media = 'C:\PLAN\3FCompare\tests\media\video\real\real_8k_av1_hdr10_100m.mp4'; Decode = 'gpu' }
 )
 
 $lines = @()

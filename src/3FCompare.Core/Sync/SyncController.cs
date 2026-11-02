@@ -623,6 +623,20 @@ public sealed class SyncController
         ForEachSlot("视图变换", s => s.Session.SetViewTransform(zoom, panX, panY), notify: false);
     }
 
+    /// <summary>把最近一次广播的视口变换补发给<b>指定的一路</b>（打开流程在“该路真正就绪”之后调用）。
+    /// <para>为什么不能只靠 <see cref="AddSlot"/> 里那次补放：它发生在会话刚创建、<c>Open</c> 还没完成的时候，
+    /// 而内核在打开完成那一刻会把视口状态重置回默认 ⇒ 那次下发被吞掉，之后再没人补，
+    /// 表现为“后加的那一路停在铺满窗口，与其它路看到的区域不一致”（多路对比时屏幕上没有任何提示）。</para>
+    /// <para>默认态不下发（内核本来就铺满）；失败路也不补 —— 它本来就不呈现。</para></summary>
+    public void ReplayViewTransform(SyncSlot slot)
+    {
+        if (slot is null || slot.Failed) return;
+        var pending = _lastViewTransform;
+        if (pending == (1f, 0f, 0f)) return;
+        try { slot.Session.SetViewTransform(pending.Zoom, pending.PanX, pending.PanY); }
+        catch (Exception ex) { ReportRuntimeError("就绪后视图变换补放", ex); }
+    }
+
     public void Stop()
     {
         WantPlaying = false;

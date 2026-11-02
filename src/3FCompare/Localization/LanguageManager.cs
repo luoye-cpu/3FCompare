@@ -126,6 +126,7 @@ public static class LanguageManager
         ["Color_Auto"] = "自动",
         ["Color_Auto_Long"] = "自动 (按显示器能力)",
         ["Color_SDR"] = "SDR 输出",
+        ["Color_Passthrough"] = "直通",
         ["Color_HDRAuto"] = "HDR 输出 (自动检测)",
 
         // 布局
@@ -297,7 +298,7 @@ public static class LanguageManager
         ["Tb_Speed"] = "播放速度",
         ["Tb_Add"] = "加路",
         ["Tb_Remove"] = "减路",
-        ["Tb_ColorMode"] = "SDR: 标准动态范围输出 | HDR: 高动态范围输出（自动检测显示器能力）",
+        ["Tb_ColorMode"] = "SDR: 标准动态范围输出 | 直通: 原始 HDR 不做色调映射 | HDR: 高动态范围输出（自动检测显示器能力）",
         // 设置窗口「色彩」节：SDR 源在 HDR（Advanced Color）显示器上的呈现路径。
         // 会话级 —— 改动后新开的会话生效，已开会话不热切换。
         ["SdrScRgb_Mode"] = "SDR 广色域/10bit 呈现",
@@ -434,6 +435,7 @@ public static class LanguageManager
         ["Color_Auto"] = "Auto",
         ["Color_Auto_Long"] = "Auto (by display)",
         ["Color_SDR"] = "SDR Output",
+        ["Color_Passthrough"] = "Pass",
         ["Color_HDRAuto"] = "HDR Output (Auto Detect)",
 
         ["Layout_DefaultCols"] = "Default Grid Columns:",
@@ -600,7 +602,7 @@ public static class LanguageManager
         ["Tb_Speed"] = "Playback speed",
         ["Tb_Add"] = "Add lane",
         ["Tb_Remove"] = "Remove lane",
-        ["Tb_ColorMode"] = "SDR: Standard Dynamic Range | HDR: High Dynamic Range (auto-detect display)",
+        ["Tb_ColorMode"] = "SDR: Standard Dynamic Range | Pass: raw HDR without tone mapping | HDR: High Dynamic Range (auto-detect display)",
         // Settings window "Color" section: how SDR sources are presented on HDR
         // (Advanced Color) displays. Session-level — applies to newly opened
         // sessions, no hot swap for running ones.

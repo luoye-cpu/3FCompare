@@ -28,10 +28,10 @@ L="$ROOT/patches/vfr-work-20261016/logs"
 export TMP="$ROOT/build/_wintmp" TEMP="$TMP" TMPDIR="$TMP"
 mkdir -p "$TMP"
 
-M='C:\PLAN\3FCompare\testmedia\media\real\real_720p_h264_derived.mp4'
-K4='C:\PLAN\3FCompare\testmedia\media\real\real_4k_hevc10_60m.mp4'
-F24='C:\PLAN\3FCompare\testmedia\media\derived_24fps_fixture_20261015.mp4'
-F240='C:\PLAN\3FCompare\testmedia\media\derived_240fps_fixture_20261015.mp4'
+M='C:\PLAN\3FCompare\tests\media\video\real\real_720p_h264_derived.mp4'
+K4='C:\PLAN\3FCompare\tests\media\video\real\real_4k_hevc10_60m.mp4'
+F24='C:\PLAN\3FCompare\tests\media\video\derived\derived_24fps_fixture_20261015.mp4'
+F240='C:\PLAN\3FCompare\tests\media\video\derived\derived_240fps_fixture_20261015.mp4'
 VFR='C:\PLAN\3FCompare\3fp\samples\media\vfr\12a_vfr_25then60.ts'
 F120='C:\PLAN\3FCompare\3fp\samples\media\vfr\12e_cfr_120.mp4'
 

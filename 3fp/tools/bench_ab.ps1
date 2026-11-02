@@ -13,8 +13,8 @@ $cases = @(
     @{ Name = '720p-软解-yuv420p';   Path = "$build\vidtest\sdr_720p.mp4";       Args = @('--seconds','3') },
     @{ Name = '1080pHDR-软解';       Path = "$build\vidtest\hdr10_1080p.mp4";     Args = @('--seconds','3') },
     @{ Name = '720p-硬解';           Path = "$build\vidtest\sdr_720p.mp4";       Args = @('--seconds','3','--hw') },
-    @{ Name = '4K-h264-硬解';        Path = 'C:\PLAN\3FCompare\testmedia\media\real\real_4k_h264_60m.mp4'; Args = @('--seconds','3','--hw') },
-    @{ Name = '8K-hevc-硬解';        Path = 'C:\PLAN\3FCompare\testmedia\media\real\real_8k_hevc10_150m.mp4'; Args = @('--seconds','3','--hw') }
+    @{ Name = '4K-h264-硬解';        Path = 'C:\PLAN\3FCompare\tests\media\video\real\real_4k_h264_60m.mp4'; Args = @('--seconds','3','--hw') },
+    @{ Name = '8K-hevc-硬解';        Path = 'C:\PLAN\3FCompare\tests\media\video\real\real_8k_hevc10_150m.mp4'; Args = @('--seconds','3','--hw') }
 )
 
 function Run-One($dll, $case, $runs) {

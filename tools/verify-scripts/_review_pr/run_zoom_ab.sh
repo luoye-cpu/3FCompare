@@ -18,7 +18,7 @@ ROOT="C:/PLAN/3FCompare"
 BIN="$ROOT/src/3FCompare/bin/Debug/net11.0-windows"
 EXE="./3FCompare.exe"
 OUT="$ROOT/.review_pr/zoomjudge"
-VIDEO="C:/PLAN/3FCompare/testmedia/media/real/real_4k_h264_60m.mp4"
+VIDEO="C:/PLAN/3FCompare/tests/media/video/real/real_4k_h264_60m.mp4"
 TSV="$OUT/results.tsv"
 WERROOT="/c/ProgramData/Microsoft/Windows/WER/ReportArchive"
 

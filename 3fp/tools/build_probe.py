@@ -66,6 +66,24 @@ ABSL_LIBS = [os.path.join(LIBIAMF_LIB, "absl", "absl_" + n.lower() + ".lib") for
     "utf8_for_code_point", "vlog_config_internal")]
 
 
+# 缺件先点名再摘，不许整场 LNK1181：third_party 是个快照，里面的 .lib 不一定齐
+#   （本机 libiamf/lib/x64 就没有 fdk-aac.lib —— 内核 FFF.Native.vcxproj 的 IAMF 链接行
+#    本来也不列它，是这份脚本的清单比 vcxproj 多写了一个）。
+#   LNK1181 是"打不开输入文件"⇒ 链接器根本没开始解析，报的错和被修的东西不相干，
+#   所以必须把"摘了哪几个"打印出来，让人一眼看出少的是不是本探针真需要的。
+def _keep_existing(paths):
+    keep, drop = [], []
+    for p in paths:
+        (keep if os.path.exists(p) else drop).append(p)
+    if drop:
+        print("[link] 摘除缺失库 %d 个：%s" % (len(drop), ", ".join(os.path.basename(x) for x in drop)))
+    return keep
+
+
+LIBIAMF_LIBS = _keep_existing(LIBIAMF_LIBS)
+ABSL_LIBS = _keep_existing(ABSL_LIBS)
+
+
 def read_tlog(name):
     path = os.path.join(TLOG, name)
     if not os.path.exists(path):

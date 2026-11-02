@@ -5,7 +5,7 @@
 set -u
 EXEDIR="C:/PLAN/3FCompare/src/3FCompare/bin/Debug/net11.0-windows"
 OUT="C:/PLAN/3FCompare/.review_pr/r2"
-MED="C:/PLAN/3FCompare/testmedia/media/real"
+MED="C:/PLAN/3FCompare/tests/media/video/real"
 H264="$MED/real_4k_h264_60m.mp4"
 HEVC10="$MED/real_4k_hevc10_60m.mp4"
 HDR10="$MED/real_4k_hevc_hdr10_60m.mp4"

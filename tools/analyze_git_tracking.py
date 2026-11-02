@@ -59,7 +59,7 @@ say("")
 # ---------- 分类规则 ----------
 RE_BUILD = re.compile(r"(^|/)(bin|obj|x64|x86|Debug|Release)(/|$)")
 RE_LOCAL = re.compile(r"(^|/)(\.vs|\.idea|\.review_pr|\.3fc_dumps|\.3fc_verify[^/]*|\.verify[^/]*|logs|\.workbuddy-ai)(/|$)")
-RE_MEDIA = re.compile(r"(^|/)testmedia/media(/|$)")
+RE_MEDIA = re.compile(r"(^|/)tests/media(/|$)")
 EXT_BIN = {".dll", ".pdb", ".exe", ".obj", ".lib", ".exp", ".ilk", ".zip", ".7z",
            ".msi", ".nupkg", ".mp4", ".mkv", ".avi", ".mov", ".so", ".a", ".o", ".bundle"}
 EXT_ART = {".user", ".suo", ".tlog", ".log", ".tmp", ".cache"}
@@ -158,6 +158,6 @@ for p_, sz in sorted(gs, key=lambda kv: -kv[1])[:8]:
 say("")
 
 txt = "\n".join(OUT)
-io.open(r"C:\PLAN\3FCompare\.3fc_dumps\tracking_report3.txt", "w",
+io.open(r"C:\PLAN\3FCompare\tests\output\tmp\tracking_report3.txt", "w",
         encoding="utf-8").write(txt)
 print(txt)

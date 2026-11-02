@@ -48,7 +48,10 @@ public sealed class ColorTransformPump
     public ColorTransformPump(IPlayerSession session, ColorTransformModule? module,
         uint sideDataType = SideDataTypeDoviMetadata)
         : this(session,
-               module is null ? null : new TryAnalyzeSideData(module.TryAnalyzeFrame),
+               module is null ? null : new TryAnalyzeSideData(
+                   (ReadOnlySpan<byte> sideData, long frameIndex,
+                    out ColorTransformTable? table, out string? error) =>
+                       module.TryAnalyzeFrame(sideData, frameIndex, out table, out error)),
                sideDataType,
                module is null ? null : new Action(module.Reset))
     {

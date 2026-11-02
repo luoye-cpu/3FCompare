@@ -4,7 +4,7 @@
 set -u
 BIN="/c/Users/20210/AppData/Local/Temp/pubtest"
 EXE="C:/Users/20210/AppData/Local/Temp/pubtest/3FCompare.exe"
-MED="C:/PLAN/3FCompare/testmedia/media/real"
+MED="C:/PLAN/3FCompare/tests/media/video/real"
 OUT="/c/PLAN/3FCompare/.review_pr/pubtest"
 H264="$MED/real_4k_h264_60m.mp4"
 HEVC10="$MED/real_4k_hevc10_60m.mp4"

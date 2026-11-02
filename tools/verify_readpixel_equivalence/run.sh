@@ -27,7 +27,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 WORK="${WORK:-$ROOT/.verify_rpe}"
 : "${FFDIR:=$ROOT/runtime}"
-: "${RPE_MEDIA:=$ROOT/testmedia/media/real/real_4k_hevc_hdr10_60m.mp4}"
+: "${RPE_MEDIA:=$ROOT/tests/media/video/real/real_4k_hevc_hdr10_60m.mp4}"
 export RPE_MEDIA
 
 VC="C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.51.36231"

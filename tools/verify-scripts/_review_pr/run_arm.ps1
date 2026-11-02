@@ -10,7 +10,7 @@ param(
 
 $ErrorActionPreference = "Continue"
 
-$media  = "C:\PLAN\3FCompare\testmedia\media\real\real_4k_h264_60m.mp4"
+$media  = "C:\PLAN\3FCompare\tests\media\video\real\real_4k_h264_60m.mp4"
 $fpExe  = "C:\PLAN\3FCompare\third_party\fff_project\FFF.Player\bin\Release\net10.0-windows10.0.26100.0\FFF.Player.exe"
 $fcExe  = "C:\PLAN\3FCompare\src\3FCompare\bin\Release\net11.0-windows\3FCompare.exe"
 $outDir = "C:\PLAN\3FCompare\.review_pr\rtss_3fp"

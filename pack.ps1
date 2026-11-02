@@ -22,7 +22,7 @@
 #     本开关只影响 pack.ps1 **单独运行**时的行为（包仍会打出来，但未经 --selftest 验证）。
 #     This is an explicit degradation — the release gate runs this test as a non-skippable
 #     item and reports a FAILED item with exit≠0 when it is skipped there.
-#   指定自测素材（默认自动取 testmedia\media\real\ 下的 4K 真实素材）/ Override self-test media:
+#   指定自测素材（默认自动取 tests\media\video\real\ 下的 4K 真实素材）/ Override self-test media:
 #       .\pack.ps1 -SelfTestMedia <绝对路径>
 #
 #   版本号唯一真源 = src/3FCompare/3FCompare.csproj 的 <Version>（+<VersionSuffix>）。
@@ -33,7 +33,7 @@ param(
     [string]$Mode = "all",
     [switch]$NoCompress,          # 跳过 7z 压缩（调试时快速验证打包逻辑）/ Skip 7z compression (debug)
     [switch]$SkipPackageSelfTest, # 显式降级：跳过包内 --selftest（慢且会弹 GUI）。发布门禁里该项不可跳过
-    [string]$SelfTestMedia = "",  # 自测素材；留空自动取 testmedia\media\real\ 的 4K 真实素材
+    [string]$SelfTestMedia = "",  # 自测素材；留空自动取 tests\media\video\real\ 的 4K 真实素材
     [switch]$ChecksOnly,          # 只跑产物校验，对 -CheckDir 生效（不单测/不编译/不压缩）
     [string]$CheckDir = "",       # -ChecksOnly 要校验的已存在目录
     [switch]$WriteManifest,       # 配合 -ChecksOnly：先重算 SHA256SUMS 再校验
@@ -422,8 +422,8 @@ function Assert-Package([string]$mode, [string]$OutputDir, [string]$ArchivePath)
 }
 
 # ── 自测素材解析 ──
-# ⚠ 必须用 testmedia\media\real\ 下的真实素材（如 real_4k_h264_60m.mp4）。
-#   ffmpeg 合成的 testmedia\media\small.mp4 只有 320×180，探针映射断言必红，
+# ⚠ 必须用 tests\media\video\real\ 下的真实素材（如 real_4k_h264_60m.mp4）。
+#   ffmpeg 合成的 tests\media\video\synthetic\small.mp4 只有 320×180，探针映射断言必红，
 #   用它会把"环境里没有真素材"误判成"程序回归"。故此处硬性排除。
 function Resolve-SelfTestMedia {
     if ($SelfTestMedia) {
@@ -431,11 +431,11 @@ function Resolve-SelfTestMedia {
             throw "[自测] 指定的素材不存在: $SelfTestMedia"
         }
         if ([IO.Path]::GetFileName($SelfTestMedia) -match '(?i)^small') {
-            throw "[自测] 禁止使用合成小素材 small.mp4（320×180，探针断言必红）——请用 testmedia\media\real\ 下的真实 4K 素材"
+            throw "[自测] 禁止使用合成小素材 small.mp4（320×180，探针断言必红）——请用 tests\media\video\real\ 下的真实 4K 素材"
         }
         return (Resolve-Path -LiteralPath $SelfTestMedia).Path
     }
-    $dir = Join-Path $ProjectDir "testmedia\media\real"
+    $dir = Join-Path $ProjectDir "tests\media\video\real"
     $cands = @(Get-ChildItem "$dir\*.mp4" -ErrorAction SilentlyContinue |
                Where-Object { $_.Name -notmatch '(?i)small' })
     if ($cands.Count -eq 0) {

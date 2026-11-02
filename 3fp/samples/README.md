@@ -6,7 +6,7 @@
 >
 > 生成方式：`bash tools/generate_samples.sh`（ffmpeg 部分）+ `python tools/inject_metadata.py`（元数据注入）。
 >
-> ⚠ 主仓库 `testmedia/media/` 里现有的 10 个 PNG **全是 UI 截图**（ui_audit / mouse_test / audit_screen 等），
+> ⚠ 主仓库 `tests/media/` 里现有的 10 个 PNG **全是 UI 截图**（ui_audit / mouse_test / audit_screen 等），
 > 没有 EXIF、没有 HDR、没有多页，**不能用作图片素材**。
 
 `media/` 已在 `.gitignore` 中排除（体积大），`tools/` 里的生成脚本入库。
