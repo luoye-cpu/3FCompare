@@ -466,7 +466,9 @@ internal struct Fff3FpPrefetchPlan
 
 /// <summary>FFF3FPPrefetchStatus（FFF.Player.Prefetch.h:38）——预取服务回读面。
 /// 8×u32 头 + 6×u64 计数 + 8×u32 reserved = 112 字节。本修复只绑定不消费，
-/// 供日后诊断命中率/worker 存活用；与 VB 侧"读取前后预取状态"同源。</summary>
+/// 供日后诊断命中率/worker 存活用；与 VB 侧"读取前后预取状态"同源。
+/// reserved[0]/reserved[1] 已被内核借用为只读观测计数（见 LruEvictions / BudgetTrims），
+/// 位置固定，不得挪动。下面两个属性只是读取器：<b>不新增任何字段</b>，Marshal.SizeOf 仍为 112。</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct Fff3FpPrefetchStatus
 {
@@ -484,14 +486,22 @@ internal struct Fff3FpPrefetchStatus
     public ulong Misses;
     public ulong ReleasedFrames;
     public ulong HelperFailures;
-    public uint Reserved0;
-    public uint Reserved1;
+    public uint Reserved0;         // 内核借用：lruEvictions（逐条 LRU 淘汰数）
+    public uint Reserved1;         // 内核借用：budgetTrims（压力预算裁剪数）
     public uint Reserved2;
     public uint Reserved3;
     public uint Reserved4;
     public uint Reserved5;
     public uint Reserved6;
     public uint Reserved7;
+
+    /// <summary>逐条 LRU 淘汰数（内核 reserved[0]）：插入新静帧时按 lastUse 逐出的旧条目数；
+    /// 纯视频浏览时恒 0（静图 lane 不跑）。旧内核此字段恒 0。</summary>
+    public uint LruEvictions => Reserved0;
+
+    /// <summary>压力预算裁剪数（内核 reserved[1]）：Tight（减半）/Critical（全量）内存压力下
+    /// 被丢弃的静帧缓存条目数。旧内核此字段恒 0。</summary>
+    public uint BudgetTrims => Reserved1;
 }
 
 /// <summary>对 FFF.Native.dll（3FP）的 P/Invoke 互操作层。

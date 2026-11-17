@@ -127,6 +127,10 @@ public sealed class Fff3FpEngine : IPlayerEngine
         /// 本字段保证"打开一次 → 关闭时恰好归还一次"，重复 OpenAsync 同会话不重复计数。</summary>
         private int _prefetchArmed;
 
+        /// <summary>本会话最近一次成功打开的媒体路径。仅用于关闭时把预取四计数
+        /// 写进一行带路径的日志（只读观测通道），不参与任何播放逻辑。</summary>
+        private string? _openedPath;
+
         // ---- 可选外部色彩变换通路（kind=3）----
         // 模块缺席 / 未解锁 / 旧件 / 被篡改 ⇒ 下面两个字段恒为 null ⇒ 每帧什么都不做，
         // 与"从来没这回事"逐位相同：内核零加载痕迹、UI 零提示、不抛异常（既定口径）。
@@ -687,6 +691,7 @@ public sealed class Fff3FpEngine : IPlayerEngine
                 // 换文件：presentation index 重来，环里若还留着**上一个文件**的条目，
                 // 它们会被当成新流的小帧号选中 ⇒ 把上个文件的变换套到这个文件上。必须复位。
                 OnColorTransformStreamRestart();
+                _openedPath = localPath;
                 // 预取接线：打开成功即把"当前媒体 + 同目录邻居"推给内核 PrefetchService
                 //（进程级、无句柄）。Broadcaster 内部已吞掉一切失败（缺导出 / InvalidArgument /
                 // 异常），绝不冒泡到播放路径或 UI；重复打开同会话只更新计划、不重复计数。
@@ -1309,7 +1314,10 @@ public sealed class Fff3FpEngine : IPlayerEngine
             // 预取归还：本会话曾成功打开过媒体才归还一次活动计数；退到 0 时 Broadcaster 自会
             // 推空计划取消内核 worker 的等待。放在取写锁之前——这是进程级调用，不碰原生句柄。
             if (Interlocked.Exchange(ref _prefetchArmed, 0) != 0)
+            {
                 PrefetchPlanBroadcaster.OnMediaClosed();
+                LogPrefetchCountersOnClose();
+            }
 
             // ⚠ 泵的收尾必须在**取写锁之前**：泵线程是读锁的常客，而下面的
             // EnterWriteLock 会等所有在飞的读锁退出 ⇒ 若在持写锁之后才 Join，
@@ -1375,6 +1383,42 @@ public sealed class Fff3FpEngine : IPlayerEngine
             }
 
             GC.SuppressFinalize(this);
+        }
+
+        /// <summary>会话关闭时把预取四计数（hits/misses/lru/trim）写一行带路径的
+        /// <see cref="AppLog"/> 信息。只读观测通道：进程级服务不碰原生句柄，此刻播放器
+        /// 句柄尚未（或已）销毁都不影响这次读取。任何失败（缺导出 / 异常）都在本方法内吞掉，
+        /// 绝不影响 Dispose 的销毁流程。</summary>
+        private void LogPrefetchCountersOnClose()
+        {
+            try
+            {
+                var status = new Fff3FpPrefetchStatus
+                {
+                    Size = (uint)Marshal.SizeOf<Fff3FpPrefetchStatus>(),
+                    Version = 1, // FFF3FP_PREFETCH_STATUS_VERSION
+                };
+                FffResult rc;
+                try
+                {
+                    rc = Fff3FpNative.FFF3FP_GetPrefetchStatus(ref status);
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    return; // 旧内核无此导出：与 Broadcaster 同口径，静默跳过
+                }
+                if (rc != FffResult.Success) return;
+                AppLog.Info("Prefetch",
+                    $"会话关闭计数 path={_openedPath} " +
+                    $"hits={status.Hits} misses={status.Misses} " +
+                    $"lru={status.LruEvictions} trim={status.BudgetTrims} " +
+                    $"cachedBytes={status.CachedBytes} budgetBytes={status.BudgetBytes} " +
+                    $"stillFrames={status.CachedStillFrames} probeEntries={status.CachedProbeEntries}");
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("Prefetch", $"关闭计数读取失败（已忽略）: {ex.GetType().Name}: {ex.Message}");
+            }
         }
 
         /// <summary>停掉泵线程、释放模块，并把这条通路的账写进日志。
