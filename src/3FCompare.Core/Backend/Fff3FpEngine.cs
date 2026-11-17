@@ -674,6 +674,13 @@ public sealed class Fff3FpEngine : IPlayerEngine
                 WithNative(h =>
                 {
                     var result = Fff3FpNative.FFF3FP_Open(h, localPath);
+                    if (result == FffResult.ResourceExhausted)
+                    {
+                        // 预算拒绝：错误码是明确的，但内核消息是给开发者看的英文+数字。
+                        // 这里翻成人话，并把内核算出的实际数字留在括号里备用。
+                        throw new EngineException((int)result,
+                            MemoryBudgetRejectedMessage(LastError(h)));
+                    }
                     if (result != FffResult.Success)
                         throw new EngineException((int)result, $"FFF3FP_Open 失败: {result} ({LastError(h)})");
                 });
@@ -1408,6 +1415,15 @@ public sealed class Fff3FpEngine : IPlayerEngine
             {
                 AppLog.Warn("ColorTransform", $"色彩变换模块释放失败：{ex.GetType().Name}: {ex.Message}");
             }
+        }
+
+        /// <summary>把内核的预算拒绝翻成人话：说清"是什么不够"，再给可行的动作。</summary>
+        private static string MemoryBudgetRejectedMessage(string detail)
+        {
+            const string Head =
+                "内存预算不足，这个文件打不开：解码所需的画面缓冲（三帧视频 + 解码线程）超过了播放器"
+                + "允许自己占用的内存池。请改用硬件解码，或换分辨率/位深更小的文件。";
+            return string.IsNullOrWhiteSpace(detail) ? Head : $"{Head}（内核明细：{detail}）";
         }
 
         /// <summary>读取内核最后一次错误文本。必须在持锁（WithNative）内调用，

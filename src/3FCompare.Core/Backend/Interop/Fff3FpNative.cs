@@ -21,6 +21,9 @@ internal enum FffResult : int
     // 找不到该类型/该帧号的边数据）。内核 2026-10-13 追加，属新增枚举值：
     // 不认识它的宿主仍把非零当失败处理，ABI 不变。
     NotFound = -8,
+    // 打开预检的 Σfloor 拒绝（docs/108 §4.3 的最后一级：三帧视频 + 解码面仍超出
+    // 预算池）。同样属追加枚举值：不认识它的宿主仍把非零当失败，ABI 不变。
+    ResourceExhausted = -9,
 }
 
 /// <summary>解码模式（FFF3FPDecodeMode）。</summary>
