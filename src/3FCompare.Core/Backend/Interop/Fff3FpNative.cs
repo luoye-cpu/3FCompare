@@ -443,6 +443,54 @@ internal struct Fff3FpPresentPacingStatus
     public ulong NeverCompositedPresents;
 }
 
+/// <summary>FFF3FPPrefetchPlan（FFF.Player.Prefetch.h:20）——进程级预取计划。
+/// 字段顺序/宽度逐字段对照原生头：4×u32 头 + const char* + 4×u32 reserved = 32 + 指针宽。
+/// pathsUtf8 指向 '\n' 分隔的 UTF-8 路径串，首项为当前媒体，其后邻居由近及远；
+/// NULL/空串 = 取消全部进行中的预取。该服务无句柄、进程级，size/version 错配返回 InvalidArgument。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct Fff3FpPrefetchPlan
+{
+    public uint Size;          // sizeof(FFF3FPPrefetchPlan)
+    public uint Version;       // FFF3FP_PREFETCH_PLAN_VERSION (1)
+    public uint Generation;    // 调用方自增；更大值取消旧代次工作
+    public uint Flags;         // FFF3FP_PREFETCH_FLAG_*（1=STILL_BROWSING, 2=PLAYING）
+    public nint PathsUtf8;     // const char*：UTF-8 '\n'-分隔；首项=当前媒体
+    public uint Reserved0;
+    public uint Reserved1;
+    public uint Reserved2;
+    public uint Reserved3;
+}
+
+/// <summary>FFF3FPPrefetchStatus（FFF.Player.Prefetch.h:38）——预取服务回读面。
+/// 8×u32 头 + 6×u64 计数 + 8×u32 reserved = 112 字节。本修复只绑定不消费，
+/// 供日后诊断命中率/worker 存活用；与 VB 侧"读取前后预取状态"同源。</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct Fff3FpPrefetchStatus
+{
+    public uint Size;              // sizeof(FFF3FPPrefetchStatus)
+    public uint Version;           // FFF3FP_PREFETCH_STATUS_VERSION (1)
+    public uint Enabled;           // 0 = 一键回退/不支持
+    public uint Tier;              // FFF3FPPrefetchTier: 0=Normal,1=Tight,2=Critical
+    public uint HostRunning;       // helper 进程存活
+    public uint WorkerRunning;     // 进程内解码线存活
+    public uint CachedStillFrames;
+    public uint CachedProbeEntries;
+    public ulong CachedBytes;
+    public ulong BudgetBytes;
+    public ulong Hits;
+    public ulong Misses;
+    public ulong ReleasedFrames;
+    public ulong HelperFailures;
+    public uint Reserved0;
+    public uint Reserved1;
+    public uint Reserved2;
+    public uint Reserved3;
+    public uint Reserved4;
+    public uint Reserved5;
+    public uint Reserved6;
+    public uint Reserved7;
+}
+
 /// <summary>对 FFF.Native.dll（3FP）的 P/Invoke 互操作层。
 /// 全部使用 <see cref="LibraryImportAttribute"/> 以兼容 NativeAOT 静态解析（06-R15）。</summary>
 internal static partial class Fff3FpNative
@@ -651,4 +699,18 @@ internal static partial class Fff3FpNative
 
     [LibraryImport(DllName)]
     internal static partial FffResult FFF3FP_Redraw(nint player);
+
+    // ---- 进程级预取计划（FFF.Player.Prefetch.h，追加式可选导出）----
+    // 不抬 PlayerApiVersion(20)/SnapshotVersion(23)，也不动 608 字节快照布局。
+    // 这是进程级服务（无 FFF3FPHandle）：计划带 null/空路径即取消全部工作。
+    // 旧盘 DLL 没有这两个入口时，调用抛 EntryPointNotFoundException——由
+    // PrefetchPlanBroadcaster 捕获并闩死降级，与 CopyFrameSideDataAfter 同款口径。
+
+    /// <summary>下发进程级预取计划。bad size/version 返回 InvalidArgument 且保留旧计划。</summary>
+    [LibraryImport(DllName)]
+    internal static partial FffResult FFF3FP_SetPrefetchPlan(in Fff3FpPrefetchPlan plan);
+
+    /// <summary>回读预取服务状态（命中/未命中/worker 存活/预算）。</summary>
+    [LibraryImport(DllName)]
+    internal static partial FffResult FFF3FP_GetPrefetchStatus(ref Fff3FpPrefetchStatus status);
 }

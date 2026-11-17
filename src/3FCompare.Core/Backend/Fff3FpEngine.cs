@@ -122,6 +122,11 @@ public sealed class Fff3FpEngine : IPlayerEngine
         /// 闩一次就把每帧一次的异常与 P/Invoke 省掉。</summary>
         private int _sideDataRingUnavailable;
 
+        /// <summary>本会话是否已成功打开过一路媒体（0/1）。
+        /// 进程级预取服务无句柄，由 <see cref="PrefetchPlanBroadcaster"/> 按活动路数引用计数；
+        /// 本字段保证"打开一次 → 关闭时恰好归还一次"，重复 OpenAsync 同会话不重复计数。</summary>
+        private int _prefetchArmed;
+
         // ---- 可选外部色彩变换通路（kind=3）----
         // 模块缺席 / 未解锁 / 旧件 / 被篡改 ⇒ 下面两个字段恒为 null ⇒ 每帧什么都不做，
         // 与"从来没这回事"逐位相同：内核零加载痕迹、UI 零提示、不抛异常（既定口径）。
@@ -675,6 +680,11 @@ public sealed class Fff3FpEngine : IPlayerEngine
                 // 换文件：presentation index 重来，环里若还留着**上一个文件**的条目，
                 // 它们会被当成新流的小帧号选中 ⇒ 把上个文件的变换套到这个文件上。必须复位。
                 OnColorTransformStreamRestart();
+                // 预取接线：打开成功即把"当前媒体 + 同目录邻居"推给内核 PrefetchService
+                //（进程级、无句柄）。Broadcaster 内部已吞掉一切失败（缺导出 / InvalidArgument /
+                // 异常），绝不冒泡到播放路径或 UI；重复打开同会话只更新计划、不重复计数。
+                PrefetchPlanBroadcaster.OnMediaOpened(localPath);
+                Interlocked.Exchange(ref _prefetchArmed, 1);
             }, cancellationToken);
         }
 
@@ -1288,6 +1298,11 @@ public sealed class Fff3FpEngine : IPlayerEngine
         public void Dispose()
         {
             EngineEvent = null; // 脱离回调，防止释放后仍在触发
+
+            // 预取归还：本会话曾成功打开过媒体才归还一次活动计数；退到 0 时 Broadcaster 自会
+            // 推空计划取消内核 worker 的等待。放在取写锁之前——这是进程级调用，不碰原生句柄。
+            if (Interlocked.Exchange(ref _prefetchArmed, 0) != 0)
+                PrefetchPlanBroadcaster.OnMediaClosed();
 
             // ⚠ 泵的收尾必须在**取写锁之前**：泵线程是读锁的常客，而下面的
             // EnterWriteLock 会等所有在飞的读锁退出 ⇒ 若在持写锁之后才 Join，
