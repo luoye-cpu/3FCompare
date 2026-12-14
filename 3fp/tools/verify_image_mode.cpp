@@ -24,6 +24,7 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "3FP/Api/FFF.Player.Api.h"
 
@@ -108,6 +109,7 @@ void __cdecl OnEvent(void*, FFF3FPEvent type, const char* detail) {
     case FFF3FPEvent::Error: name = "Error"; break;
     case FFF3FPEvent::ColorModeChanged: name = "ColorModeChanged"; break;
     case FFF3FPEvent::DeviceChanged: name = "DeviceChanged"; break;
+    case FFF3FPEvent::FirstFramePresented: name = "FirstFramePresented"; break;
     default: break;
     }
     char line[512];
@@ -147,7 +149,9 @@ void Pump(int milliseconds) {
 FFF3FPSnapshot ReadSnapshot(FFF3FPHandle player) {
     FFF3FPSnapshot snapshot{};
     snapshot.size = sizeof(snapshot);
-    snapshot.version = 20;
+    // 快照版本与内核 SnapshotVersion 同步（2026-11-16 时为 23）：版本落后会被
+    // GetSnapshot 拒绝（InvalidArgument），presented/尺寸全部读到零值假象。
+    snapshot.version = 23;
     const auto result = FFF3FP_GetSnapshot(player, &snapshot);
     if (result != FFFResult::Success) std::printf("  (GetSnapshot failed: %d)\n", static_cast<int>(result));
     return snapshot;
@@ -182,9 +186,13 @@ int main(int argc, char** argv) {
     // --sdr-scrgb: 打开"SDR 源经 scRGB 呈现"策略（AppSettings.SdrScRgbMode=1），
     // 用来验证 10bit/广色域 SDR 源是否真的被判进 16bit scRGB 链。
     bool sdrScRgb = false;
+    // --dump-frame <path>: 打开完成后把常驻静图帧按源分辨率离屏渲染导出
+    // （Bgra8 SDR）。供基线/补丁版内核对同一夹具做最终帧逐字节同一性对照。
+    const char* dumpPath = nullptr;
     for (int i = 2; i < argc; ++i) {
         if (std::strcmp(argv[i], "--hdr") == 0) requestHdr = true;
         if (std::strcmp(argv[i], "--sdr-scrgb") == 0) sdrScRgb = true;
+        if (std::strcmp(argv[i], "--dump-frame") == 0 && i + 1 < argc) dumpPath = argv[++i];
     }
 
     std::printf("=== 3FP image mode verification ===\n");
@@ -274,19 +282,62 @@ int main(int argc, char** argv) {
 
     // staticImage 判定：K3 改的就是它。基线按 demuxer 名判定 ⇒ AVIF/HEIC（走 mov）会被判 false。
     // 基线内核也导出 GetMediaInfo，故这一项**两版都可读**，可作 K3 的直接对照。
-    std::printf("--- media info: staticImage 判定 ---\n");
+    // layeredStillImage / tileGrid 是渐进式解码（分层 AVIF 两段呈现、grid 逐块渐进）
+    // 的断言字段；基线内核没有它们，打印 "(未找到)" 属预期。
+    if (dumpPath != nullptr) {
+        using CopyFrameFn = FFFResult(__cdecl*)(FFF3FPHandle, void*, std::uint32_t,
+            std::uint32_t*, std::uint32_t*, FFF3FPCopyFrameLayout, FFF3FPCopyFrameFormat);
+        auto copyFrame = reinterpret_cast<CopyFrameFn>(reinterpret_cast<void*>(
+            GetProcAddress(GetModuleHandleW(L"FFF.Native.dll"), "FFF3FP_CopyFrame")));
+        if (copyFrame == nullptr) {
+            std::printf("  dump-frame: FFF3FP_CopyFrame 不存在\n");
+        } else {
+            std::uint32_t w = 0, h = 0;
+            auto probe = copyFrame(player, nullptr, 0, &w, &h, FFF3FPCopyFrameLayout::Source,
+                FFF3FPCopyFrameFormat::Bgra8);
+            if (probe != FFFResult::Success && probe != FFFResult::BufferTooSmall) {
+                std::printf("  dump-frame: probe failed: %d\n", static_cast<int>(probe));
+            } else if (w == 0 || h == 0) {
+                std::printf("  dump-frame: probe gave %ux%u\n", w, h);
+            } else {
+                std::vector<std::uint8_t> pixels(static_cast<std::size_t>(w) * h * 4);
+                const auto copied = copyFrame(player, pixels.data(),
+                    static_cast<std::uint32_t>(pixels.size()), &w, &h,
+                    FFF3FPCopyFrameLayout::Source, FFF3FPCopyFrameFormat::Bgra8);
+                if (copied == FFFResult::Success) {
+                    FILE* dump = nullptr;
+                    if (fopen_s(&dump, dumpPath, "wb") == 0 && dump != nullptr) {
+                        std::fwrite("3FPDUMP01", 1, 9, dump);
+                        const std::uint32_t header[3] = {w, h, 8u};
+                        std::fwrite(header, 4, 3, dump);
+                        std::fwrite(pixels.data(), 1, pixels.size(), dump);
+                        std::fclose(dump);
+                        std::printf("  dump-frame: %s (%ux%u bgra8)\n", dumpPath, w, h);
+                    } else {
+                        std::printf("  dump-frame: cannot open %s\n", dumpPath);
+                    }
+                } else {
+                    std::printf("  dump-frame: copy failed: %d\n", static_cast<int>(copied));
+                }
+            }
+        }
+    }
+
+    std::printf("--- media info: staticImage / layered 判定 ---\n");
     {
         char mediaInfo[65536] = {};
         std::uint32_t requiredSize = 0;
         const auto mediaResult = FFF3FP_GetMediaInfo(player, mediaInfo, sizeof(mediaInfo), &requiredSize);
         if (mediaResult == FFFResult::Success) {
-            const char* key = "\"staticImage\"";
-            const char* found = std::strstr(mediaInfo, key);
-            if (found != nullptr) {
-                const char* end = std::strchr(found, ',');
-                std::printf("  %.*s\n", end != nullptr ? static_cast<int>(end - found) : 24, found);
-            } else {
-                std::printf("  staticImage 字段: (未找到)\n");
+            for (const char* key : {"\"staticImage\"", "\"layeredStillImage\"", "\"tileGrid\""}) {
+                const char* found = std::strstr(mediaInfo, key);
+                if (found != nullptr) {
+                    const char* end = std::strchr(found, ',');
+                    if (end == nullptr) end = found + std::strlen(found);
+                    std::printf("  %.*s\n", static_cast<int>(end - found), found);
+                } else {
+                    std::printf("  %s 字段: (未找到)\n", key);
+                }
             }
         } else {
             std::printf("  GetMediaInfo: %d\n", static_cast<int>(mediaResult));

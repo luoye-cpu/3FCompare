@@ -1,4 +1,4 @@
-// 静图硬解探针：配对量"打开一张静态图"在 Cpu / Gpu 两种配置下的耗时与解码模式读数。
+﻿// 静图硬解探针：配对量"打开一张静态图"在 Cpu / Gpu 两种配置下的耗时与解码模式读数。
 //
 // 为什么需要：进程外的 ffmpeg -benchmark 量的是"新进程 + 新建 D3D11 设备"，而内核
 // 复用渲染器已有的设备（VideoRenderer::CreateD3D11HardwareDeviceContext），两者不可比。
@@ -52,6 +52,10 @@ void ListAdapters() {
 
 struct ArmState {
     bool openCompleted = false;
+    bool firstFramePresented = false;
+    std::chrono::steady_clock::time_point start{};
+    double firstFrameMs = -1.0;
+    char firstFrameDetail[256] = {};
     char deviceChanged[512] = {};
     char error[512] = {};
 };
@@ -59,6 +63,14 @@ ArmState g_arm;
 
 void __cdecl OnEvent(void*, FFF3FPEvent type, const char* detail) {
     if (type == FFF3FPEvent::OpenCompleted) g_arm.openCompleted = true;
+    if (type == FFF3FPEvent::FirstFramePresented && !g_arm.firstFramePresented) {
+        g_arm.firstFramePresented = true;
+        if (g_arm.start.time_since_epoch().count() != 0)
+            g_arm.firstFrameMs = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - g_arm.start).count();
+        if (detail != nullptr)
+            std::strncpy(g_arm.firstFrameDetail, detail, sizeof(g_arm.firstFrameDetail) - 1);
+    }
     if (type == FFF3FPEvent::DeviceChanged && detail != nullptr) {
         std::strncpy(g_arm.deviceChanged, detail, sizeof(g_arm.deviceChanged) - 1);
     }
@@ -93,6 +105,7 @@ const char* ModeName(const FFF3FPDecodeMode mode) {
 }
 
 int g_adapterIndex = -1;
+std::uint64_t g_expectPresented = 0;
 bool g_capturePixels = false;
 bool g_playVideo = false;
 std::uint32_t g_captureSize = 64;
@@ -114,6 +127,9 @@ struct OpenResult {
     bool hasPixels = false;
     std::uint32_t destX = 0, destY = 0, destW = 0, destH = 0, bitDepth = 0;
     std::vector<float> pixels;
+    bool firstFramePresented = false;
+    double firstFrameMs = -1.0;
+    char firstFrameDetail[256] = {};
     char deviceChanged[512] = {};
     char error[512] = {};
 };
@@ -121,6 +137,7 @@ struct OpenResult {
 OpenResult OpenOnce(FFF3FPHandle player, const std::string& path) {
     g_arm = ArmState{};
     const auto start = std::chrono::steady_clock::now();
+    g_arm.start = start;
     const auto result = FFF3FP_Open(player, path.c_str());
     OpenResult outcome;
     if (result != FFFResult::Success) {
@@ -128,9 +145,27 @@ OpenResult OpenOnce(FFF3FPHandle player, const std::string& path) {
         return outcome;
     }
     for (int i = 0; i < 240 && !g_arm.openCompleted; ++i) PumpMessages(25);
+    outcome.completed = g_arm.openCompleted;
+    if (g_expectPresented > 0) {
+        // OpenCompleted can be raised while the final layered frame is still on the
+        // decode thread. Keep pumping until the requested presentation count is
+        // visible, then let one short quiet period pass so the number is stable.
+        std::uint64_t last = 0;
+        for (int i = 0; i < 600; ++i) {
+            PumpMessages(10);
+            FFF3FPSnapshot tick{};
+            tick.size = sizeof(tick);
+            tick.version = 23;
+            if (FFF3FP_GetSnapshot(player, &tick) == FFFResult::Success) {
+                if (tick.presentedVideoFrames >= g_expectPresented) {
+                    if (last == tick.presentedVideoFrames) break;
+                    last = tick.presentedVideoFrames;
+                }
+            }
+        }
+    }
     outcome.ms = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - start).count();
-    outcome.completed = g_arm.openCompleted;
     // A video presents nothing at open time, so the pixel comparison would read an
     // empty target. With --play, start it, wait for the first presented frame and
     // pause again; the snapshot below is then re-read so presented/transfer reflect
@@ -138,7 +173,7 @@ OpenResult OpenOnce(FFF3FPHandle player, const std::string& path) {
     if (g_playVideo) {
         FFF3FPSnapshot pre{};
         pre.size = sizeof(pre);
-        pre.version = FFF3FP_GetApiVersion();
+        pre.version = 23;
         auto needsPlay = false;
         if (FFF3FP_GetSnapshot(player, &pre) == FFFResult::Success)
             needsPlay = pre.presentedVideoFrames == 0;
@@ -148,7 +183,7 @@ OpenResult OpenOnce(FFF3FPHandle player, const std::string& path) {
                 PumpMessages(20);
                 FFF3FPSnapshot tick{};
                 tick.size = sizeof(tick);
-                tick.version = FFF3FP_GetApiVersion();
+                tick.version = 23;
                 if (FFF3FP_GetSnapshot(player, &tick) == FFFResult::Success &&
                     tick.presentedVideoFrames > 0) break;
             }
@@ -158,7 +193,7 @@ OpenResult OpenOnce(FFF3FPHandle player, const std::string& path) {
     }
     FFF3FPSnapshot snapshot{};
     snapshot.size = sizeof(snapshot);
-    snapshot.version = FFF3FP_GetApiVersion();
+    snapshot.version = 23;
     if (FFF3FP_GetSnapshot(player, &snapshot) == FFFResult::Success) {
         outcome.mode = snapshot.decodeMode;
         outcome.presented = snapshot.presentedVideoFrames;
@@ -166,6 +201,9 @@ OpenResult OpenOnce(FFF3FPHandle player, const std::string& path) {
     }
     std::strncpy(outcome.deviceChanged, g_arm.deviceChanged, sizeof(outcome.deviceChanged) - 1);
     std::strncpy(outcome.error, g_arm.error, sizeof(outcome.error) - 1);
+    outcome.firstFramePresented = g_arm.firstFramePresented;
+    outcome.firstFrameMs = g_arm.firstFrameMs;
+    std::strncpy(outcome.firstFrameDetail, g_arm.firstFrameDetail, sizeof(outcome.firstFrameDetail) - 1);
     FFF3FPImageInfo info{};
     info.size = sizeof(info);
     info.version = FFF3FP_GetApiVersion();
@@ -246,6 +284,10 @@ void Report(const char* label, const OpenResult& result) {
         result.completed ? 1 : 0, ModeName(result.mode),
         static_cast<unsigned long long>(result.presented),
         static_cast<double>(result.transfer100ns) / 10000.0);
+    if (result.firstFramePresented) {
+        std::printf(" first=%.1fms", result.firstFrameMs);
+        if (result.firstFrameDetail[0] != '\0') std::printf(" firstDetail=%s", result.firstFrameDetail);
+    }
     if (result.hasImageInfo) {
         std::printf(" frames=%d rot=%u%s%s srcpixfmt=%d srcbitdepth=%u", result.frameCount, result.rotation,
             (result.flags & FFF3FP_IMAGE_FLAG_HAS_ROTATION) ? "[has_rot]" : "[no_rot]",
@@ -329,6 +371,10 @@ int main(int argc, char** argv) {
         }
         if (std::strcmp(argv[i], "--adapter") == 0 && i + 1 < argc) {
             g_adapterIndex = std::atoi(argv[++i]);
+            continue;
+        }
+        if (std::strcmp(argv[i], "--expect-presented") == 0 && i + 1 < argc) {
+            g_expectPresented = static_cast<std::uint64_t>(std::strtoull(argv[++i], nullptr, 10));
             continue;
         }
         if (std::strcmp(argv[i], "--pixels") == 0) {

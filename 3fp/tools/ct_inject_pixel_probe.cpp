@@ -25,6 +25,7 @@
 //
 // 用法：ct_inject_pixel_probe <媒体> --module <DLL> [--frame N] [--decode cpu|gpu]
 //                               [--perf-seconds S] [--dump DIR]
+//                               [--backend d3d11|d3d12]  (渲染后端；默认 d3d11)
 // 退出码只表示"这一轮跑没跑成"，判定看输出（到货验收的老规矩）。
 
 #include <windows.h>
@@ -149,6 +150,46 @@ struct Band {
     std::uint32_t width = 0, height = 0, bitDepth = 0;
     bool ok = false;
 };
+
+// 诊断用：把 scRGB 浮点带夹到 [0,1] 后按 sRGB 编码存 24 位 BMP，供人眼检查。
+bool SaveBandBmp(const wchar_t* path, const Band& band) {
+    if (!band.ok || band.width == 0 || band.height == 0) return false;
+    const std::uint32_t rowBytes = (band.width * 3u + 3u) & ~3u;
+    const std::uint32_t imageBytes = rowBytes * band.height;
+    std::vector<std::uint8_t> file(54u + imageBytes, 0);
+    file[0] = 'B'; file[1] = 'M';
+    const std::uint32_t total = static_cast<std::uint32_t>(file.size());
+    std::memcpy(&file[2], &total, 4);
+    const std::uint32_t offset = 54;
+    std::memcpy(&file[10], &offset, 4);
+    const std::uint32_t header = 40;
+    std::memcpy(&file[14], &header, 4);
+    std::memcpy(&file[18], &band.width, 4);
+    std::memcpy(&file[22], &band.height, 4);
+    const std::uint16_t planes = 1, bits = 24;
+    std::memcpy(&file[26], &planes, 2);
+    std::memcpy(&file[28], &bits, 2);
+    std::memcpy(&file[34], &imageBytes, 4);
+    for (std::uint32_t y = 0; y < band.height; ++y) {
+        const std::uint32_t srcRow = band.height - 1u - y;
+        std::uint8_t* dst = &file[54u + static_cast<std::size_t>(y) * rowBytes];
+        for (std::uint32_t x = 0; x < band.width; ++x) {
+            const float* src = &band.raw[(static_cast<std::size_t>(srcRow) * band.width + x) * 4u];
+            for (int c = 0; c < 3; ++c) {
+                const float v = src[c] <= 0.0f ? 0.0f : (src[c] >= 1.0f ? 1.0f : src[c]);
+                const float enc = v <= 0.0031308f ? v * 12.92f
+                                                  : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
+                dst[x * 3u + static_cast<std::uint32_t>(2 - c)] =
+                    static_cast<std::uint8_t>(enc * 255.0f + 0.5f);
+            }
+        }
+    }
+    FILE* fp = nullptr;
+    if (_wfopen_s(&fp, path, L"wb") != 0 || fp == nullptr) return false;
+    const bool ok = std::fwrite(file.data(), 1, file.size(), fp) == file.size();
+    std::fclose(fp);
+    return ok;
+}
 
 // 读一条横带（交换链坐标），再按 15 等分取每格均值/极值。
 // 素材是横向渐变，所以"每格均值"就是这条带的一维指纹；逐字节比较用 raw。
@@ -290,6 +331,8 @@ void DumpBand(const std::wstring& dir, const wchar_t* name, const Band& band) {
     std::ofstream metaOut(meta);
     metaOut << "width=" << band.width << "\nheight=" << band.height
             << "\nbitDepth=" << band.bitDepth << "\nlayout=rgba_float32_rowmajor_topdown\n";
+    const std::wstring bmp = path.wstring() + L".bmp";
+    SaveBandBmp(bmp.c_str(), band);
 }
 
 struct PerfReading {
@@ -347,23 +390,39 @@ int wmain(const int argc, wchar_t** argv) {
         printf("用法: ct_inject_pixel_probe <媒体> --module <DLL> [--frame N] [--decode cpu|gpu]\n"
                "                              [--perf-seconds S] [--dump DIR]\n"
                "                              [--color sdr|hdr|raw] [--scrgb 0|1] [--no-pump-perf]\n"
-               "                              [--d-play]  (D 臂投表后播放一段再暂停)\n");
+               "                              [--d-play]  (D 臂投表后播放一段再暂停)\n"
+               "                              [--backend d3d11|d3d12] (渲染后端；默认 d3d11)\n");
         return 2;
     }
     std::wstring modulePath;
     std::wstring dumpDir;
+    std::string authCode;
+    bool forceDomain1 = false;
+    bool syntheticDomain0 = false;
     long long frameIndex = 48;
+    float hdrPeakNits = 0.0f;
     bool hardwareDecode = true;
     int perfSeconds = 8;
     FFF3FPColorMode colorMode = FFF3FPColorMode::MapToHdr;
     std::uint32_t sdrScRgbMode = 1;
     bool runPerf = true;
     bool dPlayAfterPost = false;
+    bool syntheticLut = false;  // 模块烘不出表时，投一张已知非恒等 LUT 验证 D3D12 的 LUT 消费通路
+    std::uint32_t renderBackend = 0;  // 0=D3D11, 1=D3D12（与播放器渲染引擎枚举一致）
     for (int i = 2; i < argc; ++i) {
         const std::wstring arg = argv[i];
         if (arg == L"--module" && i + 1 < argc) modulePath = argv[++i];
+        else if (arg == L"--code" && i + 1 < argc) {
+            const std::wstring wide = argv[++i];
+            const int size = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, nullptr, 0, nullptr, nullptr);
+            if (size > 1) {
+                authCode.resize(static_cast<std::size_t>(size - 1));
+                WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, authCode.data(), size, nullptr, nullptr);
+            }
+        }
         else if (arg == L"--dump" && i + 1 < argc) dumpDir = argv[++i];
         else if (arg == L"--frame" && i + 1 < argc) frameIndex = _wtoi64(argv[++i]);
+        else if (arg == L"--hdr-peak" && i + 1 < argc) hdrPeakNits = static_cast<float>(_wtof(argv[++i]));
         else if (arg == L"--perf-seconds" && i + 1 < argc) perfSeconds = _wtoi(argv[++i]);
         else if (arg == L"--decode" && i + 1 < argc)
             hardwareDecode = std::wstring(argv[++i]) != L"cpu";
@@ -374,6 +433,11 @@ int wmain(const int argc, wchar_t** argv) {
         } else if (arg == L"--scrgb" && i + 1 < argc) sdrScRgbMode = _wtoi(argv[++i]) ? 1u : 0u;
         else if (arg == L"--no-pump-perf") runPerf = false;
         else if (arg == L"--d-play") dPlayAfterPost = true;
+        else if (arg == L"--force-domain1") forceDomain1 = true;
+        else if (arg == L"--synthetic-domain0") syntheticDomain0 = true;
+        else if (arg == L"--synthetic-lut") syntheticLut = true;
+        else if (arg == L"--backend" && i + 1 < argc)
+            renderBackend = std::wstring(argv[++i]) == L"d3d12" ? 1u : 0u;
     }
     if (modulePath.empty()) { printf("必须给 --module <FFF.HDRdp.Test.dll>\n"); return 2; }
     const auto media = Utf8(argv[1]);
@@ -388,6 +452,12 @@ int wmain(const int argc, wchar_t** argv) {
         return 1;
     }
     printf("  已装载 %ls\n", modulePath.c_str());
+    const auto authenticate = reinterpret_cast<int(__cdecl*)(const char*)>(
+        ::GetProcAddress(module, "FFF_ColorTransformAuthenticate"));
+    if (!authCode.empty() && authenticate != nullptr) {
+        const int accepted = authenticate(authCode.c_str());
+        printf("  提交二级码=%d (1=已接受, 2=接受但未落盘, 0=拒绝)\n", accepted);
+    }
     const auto authStatus = reinterpret_cast<std::uint32_t(__cdecl*)()>(
         ::GetProcAddress(module, "FFF_ColorTransformAuthorizationStatus"));
     if (authStatus != nullptr) printf("  授权状态=%u (2=已解锁)\n", authStatus());
@@ -432,6 +502,8 @@ int wmain(const int argc, wchar_t** argv) {
     configuration.sdrScRgbMode = sdrScRgbMode;
     configuration.sdrPeakNits = 100.0f;
     configuration.sdrPaperWhiteNits = 203.0f;
+    configuration.hdrPeakNits = hdrPeakNits;
+    configuration.forceHdrOutput = hdrPeakNits > 0.0f ? 1u : 0u;
     configuration.eventCallback = EventCallback;
     configuration.preferredAdapterIndex = -1;
 
@@ -440,20 +512,37 @@ int wmain(const int argc, wchar_t** argv) {
         printf("创建失败\n"); ::FreeLibrary(module); return 1;
     }
     FFF3FP_SetLogCallback(&LogCallback, nullptr);
+    // 渲染后端：默认 D3D11；--backend d3d12 显式切换，并回读内核实际生效值。
+    const auto backendResult = FFF3FP_SetVideoRenderBackend(player, renderBackend);
+    std::uint32_t actualBackend = 99u;
+    FFF3FP_GetVideoRenderBackend(player, &actualBackend);
+    printf("\n== 渲染后端 ==\n  请求=%s(%u) SetResult=%d 实际=%u (0=D3D11 1=D3D12)\n",
+           renderBackend == 1u ? "D3D12" : "D3D11", renderBackend,
+           static_cast<int>(backendResult), actualBackend);
     if (FFF3FP_Open(player, media.c_str()) != FFFResult::Success) {
         printf("Open 失败\n"); FFF3FP_Destroy(player); ::FreeLibrary(module); return 1;
     }
     for (int i = 0; i < 300 && !g_open; ++i) Pump(50);
+    // 后端只在 Idle 时受理请求，实际生效要等 Open 初始化渲染器之后；此处重新回读。
+    FFF3FP_GetVideoRenderBackend(player, &actualBackend);
+    FFF3FPVideoRenderDiagnostics renderDiag{};
+    renderDiag.size = sizeof(renderDiag);
+    renderDiag.version = 20;
+    const auto diagResult = FFF3FP_GetVideoRenderDiagnostics(player, &renderDiag);
+    printf("== 渲染后端（Open 后）==\n  实际=%u (0=D3D11 1=D3D12) 请求=%u 回退HRESULT=0x%08X (诊断rc=%d)\n",
+           actualBackend, renderDiag.requestedBackend,
+           static_cast<std::uint32_t>(renderDiag.backendFallbackHresult),
+           static_cast<int>(diagResult));
     FFF3FPSnapshot snapshot{};
     snapshot.size = sizeof(snapshot);
     snapshot.version = kStatusesVersion;
     FFF3FP_GetSnapshot(player, &snapshot);
-    printf("\n== 会话 ==\n  媒体=%s\n  源=%dx%u  解码=%s  实际色彩=%d\n  请求色彩=%s scRGB=%u\n", media.c_str(),
+    printf("\n== 会话 ==\n  媒体=%s\n  源=%dx%u  解码=%s  渲染后端=%u  实际色彩=%d\n  请求色彩=%s scRGB=%u\n  显示峰值=%u 有效目标=%u\n", media.c_str(),
         snapshot.videoWidth, snapshot.videoHeight, hardwareDecode ? "D3D11" : "CPU",
-        static_cast<int>(snapshot.actualColorMode),
+        actualBackend, static_cast<int>(snapshot.actualColorMode),
         colorMode == FFF3FPColorMode::MapToSdr ? "MapToSdr"
             : (colorMode == FFF3FPColorMode::RawHdrAsSdr ? "RawHdrAsSdr" : "MapToHdr"),
-        sdrScRgbMode);
+        sdrScRgbMode, snapshot.displayPeakNits, snapshot.effectiveTargetPeakNits);
     if (snapshot.videoWidth == 0) { printf("无尺寸信息\n"); FFF3FP_Destroy(player); return 1; }
 
     const auto targetY = 300u;
@@ -466,12 +555,12 @@ int wmain(const int argc, wchar_t** argv) {
     Pump(400);
     RECT client{};
     GetClientRect(window, &client);
-    const auto bandWidth = ResolveBandWidth(player);
+    auto bandWidth = ResolveBandWidth(player);
     printf("\n== 采样几何 ==\n  客户区=%ldx%ld  回读宽度=%u  带 y=%u 高=%u\n",
         client.right - client.left, client.bottom - client.top, bandWidth, targetY, stripHeight);
     if (bandWidth == 0) {
-        printf("像素回读完全失败 —— 不判\n");
-        FFF3FP_Destroy(player); ::FreeLibrary(module); return 6;
+        printf("像素回读完全失败 —— 继续跑烘焙诊断，不判像素差\n");
+        bandWidth = 1;  // 让后续臂跳过有效读回，但仍跑到载荷检查
     }
     // 画面概览：整帧 12x8 格均值，用来证明"读到的确实是那张画面"以及
     // 采样带落在画面的哪一部分。没有这一行，后面的差值无法排除"读错了地方"。
@@ -536,6 +625,11 @@ int wmain(const int argc, wchar_t** argv) {
     const auto b1 = ReadBand(player, targetY, stripHeight, bandWidth);
     Pump(400);
     const auto b2 = ReadBand(player, targetY, stripHeight, bandWidth);
+    {
+        const auto fullHeight = static_cast<std::uint32_t>(client.bottom - client.top);
+        const Band full = ReadBand(player, 0, fullHeight, bandWidth);
+        DumpBand(dumpDir, L"p5_arm_b_full.f32", full);
+    }
     PrintBand("B", b1);
     PrintStatus(&injection, "B");
     const auto diagB = ReadDiag(player);
@@ -547,6 +641,22 @@ int wmain(const int argc, wchar_t** argv) {
     DumpBand(dumpDir, L"arm_b.f32", b1);
     const bool floorB = Identical(b1, b2);
     printf("  噪声地板 B: %s\n", floorB ? "两遍逐字节相同" : "两遍不同（地板不成立!）");
+
+    // 回到与 A/C 相同的停帧再取一次：上面的 B 是连续播放后的画面，和 A 的
+    // seek 停帧不是同一内容，不能用来判断颜色/亮度是否一致。
+    FFF3FP_SeekFrame(player, frameIndex);
+    FFF3FP_Play(player);
+    Pump(1200);
+    FFF3FP_Pause(player);
+    Pump(600);
+    const auto bAtFrame = ReadBand(player, targetY, stripHeight, bandWidth);
+    PrintBand("B@frame", bAtFrame);
+    {
+        const auto fullHeight = static_cast<std::uint32_t>(client.bottom - client.top);
+        const Band full = ReadBand(player, 0, fullHeight, bandWidth);
+        DumpBand(dumpDir, L"p5_arm_b_same_frame.f32", full);
+    }
+    DumpBand(dumpDir, L"arm_b_same_frame.f32", bAtFrame);
 
     // ── 臂 C：停泵 + 撤表 + 关合成请求（可逆性）───────────────────────────
     printf("\n== 臂 C：停泵、撤表、关合成请求（可逆性）==\n");
@@ -645,6 +755,23 @@ int wmain(const int argc, wchar_t** argv) {
                 bakeAverageMicros = average;
             }
         }
+        if (payloadSize == sizeof(FFF3FPColorTransformPayload)) {
+            const auto* lut = reinterpret_cast<const FFF3FPColorTransformPayload*>(payload.data());
+            const auto sample = [lut](int x, int y, int z, int c) {
+                constexpr auto n = kColorTransformLutResolution;
+                return lut->curveLut[((z * n + y) * n + x) * 3 + c];
+            };
+            printf("  载荷检查: domain=%u res=%u matrix[0]=%.6f matrix[4]=%.6f\n",
+                lut->lutDomain, lut->lutResolution, lut->outputMatrix[0], lut->outputMatrix[4]);
+            for (const int x : {0, 8, 16, 24, 32}) {
+                printf("  中性 x=%2d: %.6f %.6f %.6f\n", x,
+                    sample(x, 16, 16, 0), sample(x, 16, 16, 1), sample(x, 16, 16, 2));
+            }
+            printf("  角点 0/0/0: %.6f %.6f %.6f\n",
+                sample(0, 0, 0, 0), sample(0, 0, 0, 1), sample(0, 0, 0, 2));
+            printf("  角点 32/32/32: %.6f %.6f %.6f\n",
+                sample(32, 32, 32, 0), sample(32, 32, 32, 1), sample(32, 32, 32, 2));
+        }
         // 泵在真实影片上每帧要做的第二件事：把新表投进内核。内核收到投表后会
         // 立刻 enqueue 一次重绘（SetDynamicMetadata → Redraw，异步），所以这里
         // 量到的是"泵线程上每帧多出来的那段"，不含呈现线程的实际提交。
@@ -684,6 +811,34 @@ int wmain(const int argc, wchar_t** argv) {
     // 说明 B 的差异不能由这份载荷解释，前面所有归因都要作废。
     printf("\n== 臂 D：同一份载荷由探针直接投表（绕过泵）==\n");
     Band d1;
+    // 合成 LUT：只在模块没烘出表、且显式 --synthetic-lut 时构造，
+    // 用一张已知非恒等表验证 D3D12 的 planes[4] -> t4 消费通路是否落像素。
+    if (syntheticLut) {
+        auto* lut = reinterpret_cast<FFF3FPColorTransformPayload*>(payload.data());
+        std::memset(lut, 0, sizeof(*lut));
+        lut->size = sizeof(*lut);
+        lut->version = 1;
+        lut->lutResolution = kColorTransformLutResolution;
+        lut->lutDomain = syntheticDomain0 ? 0 : 1;  // 0=编码分量输入，1=内核转换后 RGB
+        printf("  [合成 LUT] domain=%u\n", lut->lutDomain);
+        for (int i = 0; i < 9; ++i)
+            lut->outputMatrix[i] = (i % 4 == 0) ? 1.0f : 0.0f;  // 单位矩阵
+        constexpr auto n = kColorTransformLutResolution;
+        for (std::uint32_t z = 0; z < n; ++z)
+            for (std::uint32_t y = 0; y < n; ++y)
+                for (std::uint32_t x = 0; x < n; ++x) {
+                    auto* texel = lut->curveLut + ((z * n + y) * n + x) * 3;
+                    texel[0] = 0.05f; texel[1] = 0.55f; texel[2] = 0.95f;  // 明显非恒等
+                }
+        payloadSize = sizeof(*lut);
+        payloadFlags = 0;
+        printf("  [合成 LUT] 33^3 非恒等表（0.05/0.55/0.95），仅验证 D3D12 消费通路\n");
+    }
+    if (payloadSize == sizeof(FFF3FPColorTransformPayload) && forceDomain1) {
+        auto* lut = reinterpret_cast<FFF3FPColorTransformPayload*>(payload.data());
+        lut->lutDomain = 1;
+        printf("  [强制 domain 1] 用同一张 P5 表走内核转换后的 RGB 采样\n");
+    }
     if (payloadSize == 0) {
         printf("  没有可投的载荷（模块对这份侧数据拒绝烘表）—— 本臂跳过\n");
     } else {
@@ -723,6 +878,16 @@ int wmain(const int argc, wchar_t** argv) {
         FFF3FP_ClearDynamicMetadata(player, kKindColourTransform);
         FFF3FP_Redraw(player);
     }
+
+    // 交换链在首次绘制时才创建，此时才是 D3D12 是否真正生效的权威读数。
+    FFF3FPVideoRenderDiagnostics renderDiagEnd{};
+    renderDiagEnd.size = sizeof(renderDiagEnd);
+    renderDiagEnd.version = 20;
+    FFF3FP_GetVideoRenderDiagnostics(player, &renderDiagEnd);
+    printf("\n== 渲染后端（播放后，权威）==\n  请求=%u 实际=%u 回退HRESULT=0x%08X nativeDraws=%llu\n",
+           renderDiagEnd.requestedBackend, renderDiagEnd.activeBackend,
+           static_cast<std::uint32_t>(renderDiagEnd.backendFallbackHresult),
+           static_cast<unsigned long long>(renderDiagEnd.nativeVideoDraws));
 
     printf("\n== 像素对照 ==\n");
     CompareBands("A vs B（泵开是否改变画面）", a1, b1);

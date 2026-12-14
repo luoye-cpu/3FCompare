@@ -107,7 +107,7 @@ void PumpFor(HWND hwnd, int ms) {
 }
 
 FFF3FPSnapshot ReadSnapshot(FFF3FPHandle player) {
-    FFF3FPSnapshot s{}; s.size = sizeof(s); s.version = 20;
+    FFF3FPSnapshot s{}; s.size = sizeof(s); s.version = 23;
     FFF3FP_GetSnapshot(player, &s);
     return s;
 }
@@ -248,7 +248,7 @@ int main(int argc, char** argv) {
     config.size = sizeof(config);
     config.version = FFF3FP_GetApiVersion();
     config.outputWindow = hwnd;
-    config.decodeMode = FFF3FPDecodeMode::Cpu;
+    config.decodeMode = FFF3FPDecodeMode::Gpu;
     config.colorMode = FFF3FPColorMode::MapToSdr;
     config.sdrPeakNits = 100.0f;
     config.hdrPeakNits = 0.0f;
@@ -273,9 +273,22 @@ int main(int argc, char** argv) {
     std::printf("探针独立量到的面板声明值=%d Hz（判 ① 与所有上限判据用的都是它）\n", probeDeclaredHz);
     if (FFF3FP_Open(player, path.c_str()) != FFFResult::Success) { std::printf("Open 失败\n"); return 2; }
     for (int i = 0; i < 400 && !g_openCompleted.load(); ++i) PumpFor(hwnd, 25);
+    if (!g_openCompleted.load()) { std::printf("未等到 OpenCompleted\n"); return 2; }
+    // Open 是异步的：必须像真实宿主一样等到 Ready/Playing 再 Play，不能 Open 完立刻 Seek。
+    auto readyState = FFF3FPState::Opening;
+    for (int i = 0; i < 400; ++i) {
+        PumpFor(hwnd, 25);
+        const auto snap = ReadSnapshot(player);
+        readyState = snap.state;
+        if (readyState == FFF3FPState::Ready || readyState == FFF3FPState::Playing) break;
+        if (readyState == FFF3FPState::Failed || readyState == FFF3FPState::Closed) break;
+    }
+    if (readyState != FFF3FPState::Ready && readyState != FFF3FPState::Playing) {
+        std::printf("会话未进入 Ready/Playing（state=%d）\n", static_cast<int>(readyState));
+        return 2;
+    }
     if (tearing) FFF3FP_SetPresentConfig(player, 1);
-    FFF3FP_Seek(player, 0);
-    FFF3FP_Play(player);
+    if (FFF3FP_Play(player) != FFFResult::Success) { std::printf("Play 失败\n"); return 2; }
     PumpFor(hwnd, 600);   // 让首帧落地，并给出两次交换链帧统计（实测面板周期要两个采样才反解得出）
 
     const auto baseline = ReadSnapshot(player);

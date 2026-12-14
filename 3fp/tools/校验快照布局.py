@@ -37,6 +37,8 @@ C_TYPE_MAP = {
     "std::int64_t": ("Long", 8),
     "void*": ("IntPtr", 8),
     "const char*": ("IntPtr", 8),
+    "double": ("Double", 8),
+    "float": ("Single", 4),
 }
 # 枚举类型（FFF3FPState 等）统一 4 字节
 ENUM_BYTES = 4
@@ -46,6 +48,7 @@ VB_TYPE_BYTES = {
     "UInteger": 4, "Integer": 4,
     "ULong": 8, "Long": 8,
     "IntPtr": 8,
+    "Double": 8, "Single": 4,
 }
 
 

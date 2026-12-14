@@ -25,6 +25,11 @@
 // truncated a blob would show up as a size mismatch here.
 //
 // Usage: sidedata_ring_probe <media path> [--ms <pump per step>] [--steps N]
+//        [--aux-metadata]
+// With --aux-metadata the probe first asks the kernel to forward the paired
+// auxiliary layer's frame side data into the same ring. That is the missing
+// half on dual-layer sources such as P7, whose colour metadata rides on the
+// enhancement layer rather than on the base frames this probe used to read.
 // Built against 3fp/kernel's FFF.Player.Api.h (the tree that has kind 3), so
 // run it beside the DLL that tree produced: 3fp/build/FFF.Native.dll.
 
@@ -122,9 +127,11 @@ int main(int argc, char** argv) {
     const char* path = argv[1];
     int stepMs = 500;
     int steps = 12;
+    bool auxMetadata = false;
     for (int i = 2; i < argc; ++i) {
         if (std::strcmp(argv[i], "--ms") == 0 && i + 1 < argc) stepMs = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--steps") == 0 && i + 1 < argc) steps = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], "--aux-metadata") == 0) auxMetadata = true;
     }
 
     // Which FFF.Native this process actually bound to, and whether it carries
@@ -189,6 +196,19 @@ int main(int argc, char** argv) {
     }
     for (int i = 0; i < 300 && !g_openCompleted; ++i) Pump(50);
     Pump(300);
+    if (auxMetadata) {
+        HMODULE module = GetModuleHandleW(L"FFF.Native.dll");
+        const bool present = module != nullptr &&
+            GetProcAddress(module, "FFF3FP_RequestAuxiliaryMetadata") != nullptr;
+        std::printf("FFF3FP_RequestAuxiliaryMetadata present=%d\n", present ? 1 : 0);
+        if (!present) {
+            std::printf("FATAL: this kernel has no auxiliary-metadata export\n");
+            return 8;
+        }
+        const auto requested = FFF3FP_RequestAuxiliaryMetadata(g_player, 1u);
+        std::printf("aux metadata request = %s\n", Verdict(requested));
+        if (requested != FFFResult::Success) return 9;
+    }
     FFF3FP_Play(g_player);
 
     std::uint32_t seenTypes = 0;

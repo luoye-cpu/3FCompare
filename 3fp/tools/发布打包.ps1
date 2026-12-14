@@ -36,10 +36,11 @@ param(
     [string]$Configuration = 'Release',
     [string]$RuntimeIdentifier = 'win-x64',
     [string]$OutputDirectory = '',
-    # 目标框架。默认值与四个 vbproj 内的 <NetTFM> 默认值必须一致 —— 由
-    # tools\校验目标框架.ps1 强制核对，防止二者漂移。
-    # .NET 11 正式版发布后改为：发布打包.ps1 -NetTFM net11.0-windows10.0.26100.0
-    [string]$NetTFM = 'net10.0-windows10.0.26100.0',
+    # 目标框架。默认值须与 FFF.Player / FFF.Player.Tests 两个 3FP 托管工程的
+    # <NetTFM> 默认值保持一致 —— 由 tools\校验目标框架.ps1 强制核对，防止漂移。
+    # net11.0-windows 不带 SDK 版本后缀：SMTC 已走内核 COM ABI，宿主不再需要 WinRT 投影。
+    # 注意：FFF.Recorder* 本批未迁、仍在 net10，校验脚本会提示双 TFM 并存，待 3FR 跟进后收敛。
+    [string]$NetTFM = 'net11.0-windows',
     # 外部商业兄弟仓 LakeUI 的目标框架，可与宿主不同（混血状态会出警告但可工作）。
     [string]$LakeUITfm = '',
     # 预编译（R2R）。默认开启，口径为 A2：只编 LakeUI + FFF.Player，其余排除（见
@@ -247,6 +248,12 @@ Write-Ok '内核构建通过'
 
 $kernelDll = Join-Path $root "kernel\FFF.Native\x64\$Configuration\FFF.Native.dll"
 if (-not (Test-Path $kernelDll)) { Write-Fail "未生成内核 DLL：$kernelDll"; exit 1 }
+$kernelAscii = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($kernelDll))
+if (-not ($kernelAscii.Contains('libraw.dll') -and $kernelAscii.Contains('FFF3FP_GetRawInfo'))) {
+    Write-Fail "内核不含 RAW 标识（libraw.dll / FFF3FP_GetRawInfo）：$kernelDll —— 这是旧内核，发布包不会带 RAW 能力。"
+    exit 1
+}
+Write-Ok '内核 RAW 标识已核（libraw.dll + FFF3FP_GetRawInfo）'
 
 # ── 1b. 构建前后预加载小助手 ────────────────────────────────────────────────
 # 内核 EnsureHelper() 按自身 DLL 所在目录查找这枚独立 exe；发布脚本必须构建它。
@@ -349,6 +356,8 @@ $required = @(
     'avcodec-63.dll', 'avformat-63.dll', 'avutil-61.dll',
     'swresample-7.dll', 'swscale-10.dll', 'avfilter-12.dll',
     'ass-9.dll', 'bluray-3.dll',
+    # RAW 内核的 /DELAYLOAD 依赖；必须与 FFF.Native.dll 同目录。
+    'libraw.dll',
     # 前后预加载小助手：内核按自身 DLL 所在目录查找，缺了会静默降级成门内最小形态，
     # 但发布包必须带上它，否则出货版本拿不到这条能力。
     'FFF.PrefetchHost.exe'
@@ -368,6 +377,22 @@ if ($missing.Count -gt 0) {
 }
 Write-Ok '运行期依赖完整'
 
+# LibRaw 不只看“在不在”：还要确认产物里那枚与内核构建用的资产同哈希，避免
+# 发布目录残留旧版 libraw.dll（同名旧件会让 SHA 清单为错文件背书）。
+$librawSrc = Join-Path $root 'kernel\third_party\libraw\bin\x64\libraw.dll'
+$librawPublished = Join-Path $OutputDirectory 'libraw.dll'
+if (-not (Test-Path -LiteralPath $librawSrc)) {
+    Write-Fail "找不到 LibRaw 源资产：$librawSrc"
+    exit 1
+}
+$lr1 = (Get-FileHash -LiteralPath $librawSrc -Algorithm SHA256).Hash
+$lr2 = (Get-FileHash -LiteralPath $librawPublished -Algorithm SHA256).Hash
+if ($lr1 -ne $lr2) {
+    Write-Fail "产物中的 libraw.dll 与内核资产不一致（可能残留旧版）：$librawPublished"
+    exit 1
+}
+Write-Ok "libraw.dll 一致（SHA256 $($lr1.Substring(0,16))…）"
+
 # 两方比对：镜像件（3fp\build\）vs 发布件。发布件由 vbproj 的 @(PrefetchHelper)
 # 从 3fp\kernel\build\ 拷贝，镜像件由 post-build Target 从同一原始件拷贝；
 # 两者一致即说明没有残留其它配置的镜像，且 publish 的拷贝确实生效。
@@ -384,7 +409,7 @@ Write-Ok "FFF.PrefetchHost.exe 一致（SHA256 $($h3.Substring(0,16))…）"
 Write-Step '交付目录'
 $files = Get-ChildItem $OutputDirectory -File | Sort-Object Name
 Write-Host ("  共 {0} 个文件，{1} MB" -f $files.Count, [math]::Round((($files | Measure-Object Length -Sum).Sum)/1MB, 1))
-foreach ($name in 'FFF.Player.exe', 'FFF.Native.dll', 'FFF.PrefetchHost.exe') {
+foreach ($name in 'FFF.Player.exe', 'FFF.Native.dll', 'libraw.dll', 'FFF.PrefetchHost.exe') {
     $f = $files | Where-Object Name -eq $name
     if ($f) { Write-Host ("    · {0,-20} {1,8:N2} MB  {2}" -f $name, ($f.Length/1MB), $f.LastWriteTime) }
 }
