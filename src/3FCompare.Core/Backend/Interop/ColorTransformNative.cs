@@ -33,8 +33,12 @@ internal static class ColorTransformAbi
     /// 所以这几个符号必须在**没有函数表**的情况下也可解析。</summary>
     internal const string AuthorizationStatusEntryPointName = "FFF_ColorTransformAuthorizationStatus";
     internal const string StatusTextEntryPointName = "FFF_ColorTransformStatusText";
-    /// <summary>把解锁码送进模块铸票的裸导出。握手被拒后它仍要可达，否则被拒的一方
-    /// 只能重新下载。返回值是三态：拒 / 通过且票据已落盘 / 通过但票据写不进盘
+    /// <summary>V2 姿态：0=不可用，1=降级，2=Strong，3=Rollback，4=VaultOnly。
+    /// 只在 V2 模块上存在；旧件没有这个导出，按 0 处理。</summary>
+    internal const string V2PostureEntryPointName = "FFF_ColorTransformV2Posture";
+    /// <summary>把二级码送进模块铸票的裸导出。V2 的输入是 22 字符 Base64url
+    /// 二级码，不再是 V1 的 8 位 TOTP；8 位输入在模块侧直接按 malformed 拒绝。
+    /// 返回值是三态：拒 / 通过且二级码已进 TPM 保险箱 / 通过但保险箱未落盘
     /// （只有本次会话有效）。**签名与取值以盘上模块为准**：读不出这三个值之一时，
     /// 宿主一律按"够不到"处理，不猜成"码不对"。</summary>
     internal const string AuthorizationUnlockEntryPointName = "FFF_ColorTransformAuthenticate";
@@ -44,9 +48,20 @@ internal static class ColorTransformAbi
     internal const int AuthenticateAcceptedAndSaved = 1;
     internal const int AuthenticateAcceptedNotPersisted = 2;
 
-    /// <summary>说明文本用途码：1=未授权解释，2=对话框标签，3=票据存不下。</summary>
+    /// <summary>说明文本用途码：1=未授权解释，2=对话框标签，3=票据/保险箱写不下，
+    /// 4=二级码锁定，5=VaultOnly（无 TBS）提示。</summary>
     internal const uint TextPurposeAuthorizationExplanation = 1;
+    internal const uint TextPurposePromptLabel = 2;
     internal const uint TextPurposeTicketUnwritable = 3;
+    internal const uint TextPurposeSecondSegmentLocked = 4;
+    internal const uint TextPurposeVaultOnlyNotice = 5;
+
+    /// <summary>V2 姿态取值；与模块 <c>ffftpm::Posture</c> 同水。</summary>
+    internal const uint PostureUnavailable = 0;
+    internal const uint PostureDegraded = 1;
+    internal const uint PostureStrong = 2;
+    internal const uint PostureRollback = 3;
+    internal const uint PostureVaultOnly = 4;
 
     /// <summary>函数表版本门：装载时请求这个值，表自报不等于它即视为模块缺席。
     /// <para>2 = 握手新增了"未授权即拒"这一语义（表形状未变，仍是 size/version + 3 个成员）。
@@ -170,9 +185,14 @@ internal delegate uint FffAuthorizationStatusFn();
 [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 internal delegate nint FffStatusTextFn(uint purpose);
 
-/// <summary>FFF_ColorTransformAuthenticate(code)：送进解锁码，通过则签发本地票据。
-/// <para>形参是 <c>const char*</c>（模块按 ASCII 数字解析），托管侧按 UTF-8 封送；
-/// 返回 0/1/2（见 <see cref="ColorTransformAbi"/> 的三个常量）。</para></summary>
+/// <summary>FFF_ColorTransformV2Posture()：V2 的 TPM/TBS 姿态；旧件没有此导出。</summary>
+[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+internal delegate uint FffV2PostureFn();
+
+/// <summary>FFF_ColorTransformAuthenticate(code)：把 22 字符 Base64url 二级码送进模块。
+/// <para>形参是 <c>const char*</c>，模块按 ASCII Base64url 解析；托管侧按 UTF-8 封送。
+/// 返回 0/1/2（见 <see cref="ColorTransformAbi"/> 的三个常量）。V1 的 8 位 TOTP
+/// 不再是合法输入，模块会返回 0。</para></summary>
 [UnmanagedFunctionPointer(CallingConvention.Cdecl, SetLastError = false)]
 internal delegate int FffAuthenticateFn([MarshalAs(UnmanagedType.LPUTF8Str)] string unlockCode);
 

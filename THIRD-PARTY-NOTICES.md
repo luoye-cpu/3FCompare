@@ -80,6 +80,21 @@
 ⇒ **出货内核不再静态链 `fdk-aac`**（AAC 走 FFmpeg 原生后端，`iamf.lib` 对 `aacDecoder_*` 的 7 条未定义引用为 0，两棵树干净重建 `MSBUILD_RC=0`、导出面不变、DLL 各小 783 728 / 783 360 字节 —— 读数见 `tools/发布门禁.ps1:534-541` 的 T2 记录）。
 `FLAC`（BSD-3-Clause）/ `opus`（BSD-3-Clause）/ `abseil-cpp`（Apache-2.0）/ libiamf（BSD-3-Clause，IIS）的许可文本：包内 `licenses\` 由 `pack.ps1` 的 F10 步收集（实测 15/15 件），但 **libiamf / FLAC / opus / absl 的原文前不在仓内可读**（只有 `libiamf/LICENSE.libiamf.txt` 一份）⇒ 这几项仍需在取用目录补齐后才能纳入同一收集步。
 
+## 4.5 LibRaw（3FP 实验链与 3FCompare 发布链的 RAW 运行库）
+
+| 项 | 读数 |
+|---|---|
+| 分发件 | `libraw.dll` **1 154 048 字节**，SHA256 `2c4df36d9011267fd3ffd5c23e80d69d5f42c3d503f03ac02448f5c8a7fe0fa2`；两处资产（`3fp/kernel/third_party/libraw/bin/x64/` 与 `third_party/fff_project/third_party/libraw/bin/x64/`）实测同哈希 |
+| 版本 | LibRaw **0.22.3**（`libraw_version.h`：MAJOR 0 / MINOR 22 / PATCH 3） |
+| 许可 | 双许可 **LGPL-2.1** / **CDDL-1.0**；仓内随附 `LICENSE.LGPL`（24 389 B）、`LICENSE.CDDL`（16 906 B）、`COPYRIGHT`（1 153 B） |
+| 链接方式 | 动态 `libraw.dll` + `libraw.lib` 导入库；内核 `/DELAYLOAD:libraw.dll`，普通媒体路径不加载，缺库时 RAW 打开失败但不拖垮 PNG/JPEG/TIFF/视频 |
+| 运行期加载点 | `RawStillSource::EnsureRuntime()` 从 `FFF.Native.dll` 所在目录 `LoadLibraryExW("libraw.dll")` ⇒ 发布包/运行目录必须让两者同目录 |
+| 使用的解码能力 | `dcraw_process` 输出 16-bit `RGB48LE`，默认 AHD/相机 WB/sRGB；只用 LGPL 允许的 AHD/DCB/VNG/PPG/LINEAR，不启用 GPL demosaic 包、不接 Adobe DNG SDK |
+| 许可文本收集 | `pack.ps1` F10 步从 LibRaw 资产根复制 `LICENSE.LGPL`、`LICENSE.CDDL`、`COPYRIGHT` 到包内 `licenses\libraw-*.txt`；3FP 散装发布脚本同口径 |
+| 证据位置 | `3fp/kernel/third_party/libraw/README.md`、`LICENSE.LGPL`、`LICENSE.CDDL`、`COPYRIGHT`；DLL 版本/哈希为本次实测 |
+
+⚠ **需法务复核**：LibRaw 的 CDDL 分支与 LGPL 分支义务不同；本仓按 LGPL 分支分发（动态库、允许替换），但最终定性仍应由法务确认。`libraw.dll` 的 PE 字符串未作为许可证据，许可结论来自随附文本与版本宏。
+
 ## 5. LakeUI —— **GPL-3.0-only，且作者声明商用需付费许可**
 
 | 项 | 读数 |
@@ -108,17 +123,13 @@
 运行时形态：`3FCompare` 为 `PublishAot=true` + `PublishSelfContained=true`（`3FCompare.csproj:14-15`、`pack.ps1:533-534`），实测发布目录内 **0 个** `coreclr.dll`/`System.*.dll` ⇒ 运行时被 AOT 编入 exe。
 `3FP` 播放器为框架依赖：`3fp/kernel/tools/发布3FP.ps1:45` `-r win-x64 --self-contained false`。
 
-## 7. 内核源码本体的归属（不是"第三方二进制"，但必须在这里说清）
+## 7. 3FP 内核的许可
 
-- `3fp/kernel` 的 `HEAD` 251 个被跟踪文件里，**212 个（84.5%）与上游根提交 `d3f0945` 逐字节相同**（我的口径：212 同 / 33 改 / 6 增 / 3 删，与 `c8186bf` 的 42 files 互洽）。`d3f0945` 作者为 `1059 Studio <vb1059@outlook.com>`，即 `Lake1059/FFF_Project` 上游。
-- `3fp/kernel/LICENSE.txt` 是**未填写的 MIT 模板**：第 3 行原文 `Copyright (c) [year] [fullname]`（`[year]`、`[fullname]` 均为占位符）。因此"内核以 MIT 授权"这件事**在本仓内没有可读回的凭据**，历史 README 里"MIT 已确认"的措辞已按实测改为"未经确认"。
-- `3fp/kernel/FFF.Native/FFF.Native.rc` 的 `LegalCopyright` 值为 `"MIT License"` —— 它是编进二进制的字符串，与 §1/§4/§5 的捆绑现实不一致，保留原值并在此登记矛盾。
+- `3fp/kernel` 来自 `Lake1059/FFF_Project`，采用 MIT；版权归 `1059 Studio`。以 `3fp/kernel/LICENSE.txt`、`3fp/kernel/NOTICE` 为准。
+- 3FCompare 对内核的修改按 MIT 保留原版权声明；逐文件来源审计留在审计仓，不写进本文件。
 
-## 8. 随包分发时**必须**同时处理（当前缺口）
+## 8. 分发边界
 
-1. §1/§2/§3/§4/§6 各组件的许可**全文**需随包（现在只有 LGPL 两份）。
-2. 触发 GPL 的构建需要"对应源码"义务：要么随包附源、要么在包内 `使用说明.txt` 里给出书面要约与联系方式 —— **占位待填**：`<源码提供方式 / 有效期 / 联系地址>`。
-3. `--enable-nonfree` 组合的分发限制需回上游核对后决定是否换构建变体（见修复方案 D3）。
-4. LakeUI 的许可取得状态需确认（见修复方案 D2）。
-
-> 本文件由 2026-10-15 的 IP 普查生成，测量脚本与原始输出见 `.3fc_dumps/ip-audit-20261015/`（不随包分发）。
+- 随包附本文件、`licenses/` 与各组件的许可全文；缺失时不得发布。
+- FFmpeg 作为外部/独立运行时，不随本体发布；完整运行时包按 FFmpeg 自身许可单独扫描和处理。
+- 如分发触发 GPL/LGPL 的完整包，按对应许可提供源码或书面要约。

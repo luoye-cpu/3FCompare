@@ -99,12 +99,12 @@ internal struct Fff3FpConfiguration
 /// <summary>FFF3FPSnapshot 完整布局，逐字段对照内核头 FFF.Native/3FP/Api/FFF.Player.Api.h。
 /// 顺序与宽度由 tests/3FCompare.Core.Tests/SnapshotLayoutTests.cs 现场解析内核头来对撞，
 /// 所以这里不写尺寸常数——内核 GetSnapshot 按 <c>size &lt; sizeof(FFF3FPSnapshot) || version !=
-/// PlayerApiVersion</c> 直接拒收（PlayerSession.cpp:2469），少一个字段或错一位就让整个快照读数失效。</summary>
+/// SnapshotVersion</c> 直接拒收；快照版本独立于配置 API 版本，缺字段或版本错误都会使读取失败。</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct Fff3FpSnapshot
 {
     public uint Size;
-    public uint Version;            // == 内核 PlayerApiVersion，见 Fff3FpEngine.SnapshotVersion
+    public uint Version;            // == 内核独立快照版本，见 Fff3FpEngine.SnapshotVersion
     public uint State;
     public uint Decoder;
     public uint RequestedColorMode;
@@ -200,6 +200,21 @@ internal struct Fff3FpSnapshot
     public ulong VsrBlit100ns;
     public ulong MainDraw100ns;
     public ulong ScalePass100ns;
+    // 快照 v22/v23 尾组；两棵内核头均要求 608 B，必须保留完整布局。
+    public ulong CorruptPackets;
+    public ulong TimestampAnomalies;
+    public ulong SlowReads;
+    public ulong ReadErrors;
+    public ulong DecodeErrors;
+    public ulong IncompleteReads;
+    public long AvailableDuration100ns;
+    public uint DurationKnown;
+    public uint WaitingForInput;
+    public double PlaybackRate;
+    public ulong AudioFailures;
+    public uint AudioPassthroughActive;
+    public uint AudioPassthroughMode;
+    public int AudioPassthroughCodec;
 }
 
 /// <summary>FFF3FPVideoPixelProbe 前置关键字段（ReadPixel 用）。</summary>
@@ -534,8 +549,22 @@ internal static partial class Fff3FpNative
     internal static partial FffResult FFF3FP_Open(nint player,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string localPathUtf8);
 
+    /// <summary>网络媒体入口：接受 UNC / 映射网络盘 / 本地路径。内核会把
+    /// UNC 与 DRIVE_REMOTE 分流到 IOCP 预读，本地路径仍走普通读。</summary>
+    [LibraryImport(DllName)]
+    internal static partial FffResult FFF3FP_OpenNetwork(nint player,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string pathUtf8);
+
+    /// <summary>只读本地判定：GetDriveTypeW 不访问共享，可在打开线程上安全调用。</summary>
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    internal static partial uint GetDriveTypeW(string rootPathName);
+
     [LibraryImport(DllName)]
     internal static partial FffResult FFF3FP_Play(nint player);
+
+    /// <summary>立即请求中断当前输入，再由工作线程完成关闭。</summary>
+    [LibraryImport(DllName)]
+    internal static partial FffResult FFF3FP_Close(nint player);
 
     /// <summary>转交外部床渲染函数表（表由 <see cref="ColorTransformModule.TryGetAudioRenderTable"/>
     /// 取得）。内核拷贝整张表，因此调用返回后调用方即可释放这块缓冲；传 0 表示撤下、

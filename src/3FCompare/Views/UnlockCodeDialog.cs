@@ -9,7 +9,7 @@ using _3FCompare.Themes;
 namespace _3FCompare.Views;
 
 /// <summary>
-/// 解锁码输入对话框：**只有盘上真的有那枚色彩变换模块、且它还没解锁**时才会出现。
+/// 二级码输入对话框：**只有盘上真的有那枚色彩变换模块、且它还没解锁**时才会出现。
 ///
 /// <para><b>为什么单独一个框、而不是复用 <see cref="MessageBox"/></b>：那个只有"是/否"两个按钮，
 /// 没有输入位；而"输码 → 校验 → 错了再输"是一段闭环，得放在有 UI 的这一侧——
@@ -18,7 +18,7 @@ namespace _3FCompare.Views;
 /// <para><b>三条纪律</b>：
 /// <b>① 码不进日志</b>——这里不记、Core 侧也不记，只记"接受/拒绝"；
 /// <b>② 文案中性</b>——不出现任何厂家商标字样（与全仓 HDRdp 中性化同一条线），
-/// 也不引用模块自带的说明文本（<c>StatusText</c>），那文本的措辞不由本仓控制；
+/// V2 文案只由本仓维护，直接引用模块 <c>StatusText</c> 会破坏中英切换；
 /// <b>③ 错了可以说，但不能无限弹</b>——连续错 <see cref="MaxAttempts"/> 次即放弃，
 /// 放弃与取消都回到"本次按基础层出画"，不再打扰。</para>
 /// </summary>
@@ -30,10 +30,15 @@ public static class UnlockCodeDialog
     /// <summary>显示并跑完整套闭环，返回"最终是否解锁成功"。</summary>
     public static async Task<bool> ShowAsync(Window owner)
     {
+        // V2 姿态只用于解释，不参与放行：VaultOnly 下二级码仍可保存，只是没有
+        // TBS 时钟可用于回滚检测。读不到姿态（旧件/无模块）时保持原来的中性文案。
+        var vaultOnly = ColorTransformModule.TryGetV2Posture(out var posture)
+            && posture == ColorTransformModule.V2PostureVaultOnly;
+
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
             var wrong = attempt > 1;
-            var code = await PromptOnceAsync(owner, wrong, attempt).ConfigureAwait(true);
+            var code = await PromptOnceAsync(owner, wrong, attempt, vaultOnly).ConfigureAwait(true);
             if (code is null) return false;              // 取消 / 关闭窗口
 
             var outcome = ColorTransformModule.TryAuthenticate(code, out var detail);
@@ -43,7 +48,7 @@ public static class UnlockCodeDialog
                     return true;
 
                 case ColorTransformModule.UnlockOutcome.AcceptedNotPersisted:
-                    // 码是对的，但票据写不进目标目录（常见于装在不可写目录里）：
+                    // 二级码是对的，但没能进 TPM 保险箱（例如 TPM 被策略禁用）：
                     // 本次进程能用，重启后要重输。这句必须说清，否则用户以为"没成功"。
                     await MessageBox.Show(owner,
                         LanguageManager.T("Unlock_Title"),
@@ -69,23 +74,27 @@ public static class UnlockCodeDialog
     }
 
     /// <summary>弹一次窗口，返回用户输入的码；取消/关闭返回 null。</summary>
-    private static Task<string?> PromptOnceAsync(Window owner, bool showWrongHint, int attempt)
+    private static Task<string?> PromptOnceAsync(Window owner, bool showWrongHint, int attempt,
+        bool vaultOnly)
     {
         var dlg = new Window
         {
             Title = LanguageManager.T("Unlock_Title"),
-            Width = 480, Height = 250,
+            Width = 520, Height = vaultOnly ? 310 : 270,
             CanResize = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             ShowInTaskbar = false,
         };
         ThemePalette.SetBrush(dlg, Window.BackgroundProperty, "BgBrush");
 
+        var bodyText = showWrongHint
+            ? LanguageManager.Tf("Unlock_WrongCode", attempt, MaxAttempts)
+            : LanguageManager.T("Unlock_Body");
+        if (vaultOnly)
+            bodyText += "\n\n" + LanguageManager.T("Unlock_VaultOnlyNotice");
         var body = new TextBlock
         {
-            Text = showWrongHint
-                ? LanguageManager.Tf("Unlock_WrongCode", attempt, MaxAttempts)
-                : LanguageManager.T("Unlock_Body"),
+            Text = bodyText,
             TextWrapping = TextWrapping.Wrap, FontSize = 13,
             Margin = new Avalonia.Thickness(16, 16, 16, 8),
         };
@@ -99,9 +108,9 @@ public static class UnlockCodeDialog
         {
             FontSize = 14,
             Margin = new Avalonia.Thickness(16, 0, 16, 12),
-            // 长度只是输入框的护栏，不代表校验规则：怎么算一枚有效的码由模块自己定。
-            MaxLength = 32,
-            PlaceholderText = "00000000",
+            // V2 是 22 字符 Base64url；上限只是输入护栏，合法性仍由模块判定。
+            MaxLength = 22,
+            PlaceholderText = LanguageManager.T("Unlock_CodePlaceholder"),
         };
 
         var buttons = new StackPanel
@@ -123,7 +132,7 @@ public static class UnlockCodeDialog
         }
         ok.Click += (_, _) => Submit();
         cancel.Click += (_, _) => dlg.Close();
-        // Enter 提交：码是一串数字，输完直接回车是最自然的动作。
+        // Enter 提交：22 位 Base64url 输完直接回车是最自然的动作。
         input.KeyDown += (_, e) =>
         {
             if (e.Key == Avalonia.Input.Key.Enter) Submit();

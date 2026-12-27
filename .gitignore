@@ -1,18 +1,32 @@
-# Build —— bin/ obj/ 为全局规则，自动覆盖 src/ 与 tests/ 下所有项目
+# ── 构建与运行产物 ─────────────────────────────────────────────────────────
 bin/
 obj/
 artifacts/
+publish/
+TestResults/
+*.trx
+__pycache__/
+*.pyc
 *.user
-
-# IDE
-.vs/
-.vscode/
-.idea/
 *.suo
 *.userosscache
 *.sln.docstates
 
-# Windows / 编辑器杂项
+# Native / MSBuild 中间产物
+x64/
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.obj
+*.dll
+
+# IDE / 编辑器
+.vs/
+.vscode/
+.idea/
+
+# 系统与临时文件
 Thumbs.db
 Desktop.ini
 .DS_Store
@@ -21,237 +35,99 @@ Desktop.ini
 *.tmp
 *.bak
 *~
+*.log
 
-# Native (FFF.Native fork 构建产物)
-# *.obj：2026-09-30 补。此前漏了它 ⇒ 根目录 verify_image_mode.obj 与
-# 3fp/verify_image_mode.obj（手工 cl 编译 verify_image_mode.cpp 的产物）一直冒出来。
-x64/
-*.lib
-*.exp
-*.pdb
-*.ilk
-*.obj
-
-# 打包/交付归档（可由 patches + 脚本重新生成，不入库；仓库当前无已跟踪的 zip/tar）
+# ── 发布 / 交付归档 ───────────────────────────────────────────────────────
+/dist/
+/release/
+/3FP-runtime/
+/kit/
 *.zip
 *.tar
 
-# FFmpeg / libass 第三方二进制（不纳入仓库）
-third_party/ffmpeg/
-third_party/libass/
-third_party/vcpkg_installed/
-*.dll
+# ── 第三方依赖与二进制 ─────────────────────────────────────────────────────
+# 保持本地依赖和运行件存在，但不纳入主仓版本库。
+/third_party/fff_project/
+/third_party/vcpkg_installed/
+/third_party/LakeUI/
+/third_party/ffmpeg/
+/third_party/libiamf/
 
-# Test paths
-TestResults/
-*.trx
+# ── 测试素材 ─────────────────────────────────────────────────────────────
+# 唯一字节入口是 test/assets；以下旧路径只读兼容，不再新增。
+/test/
+/testmedia/media/
+/testmedia/tmp/
+/testmedia/gainmap-corpus/
+/testmedia/*.mkv
+/testmedia/*.mp4
+/testmedia/smbdir
+/tests/media/
+/tests/output/
+/tests/experiments/
+/3fp/samples/media/
+/3fp/samples/passthrough/
 
-# 本地日志
-logs/
-*.log
-
-# 内核（FFF_Project，已解除 submodule 跟踪）
-# 整个目录不入库：第三方源码 + 构建产物，依赖 tools/构建全部.ps1 重新获取/构建。
-# 基线钉死在 tools/构建全部.ps1 的 $KernelBaselineSha；
-# 历史补丁留档于 tools/patches/*.patch（入库跟踪，但不自动重放，详见该目录 README）。
-third_party/fff_project/
-
-# ── 3FP 内核 PR 工作区（见 3fp/README.md）──
-# 与 third_party/fff_project/ 现在是**同一份上游检出**（两树 HEAD 都是 578f80b），区别只在用途：
-# 本树用来开上游 PR，third_party 那份是进包构建读的出货树。
-# 不入库原因与 third_party/fff_project/ 相同：第三方源码 + 构建产物 + 嵌套 git 仓。
+# ── 3FP 工作区 ───────────────────────────────────────────────────────────
 3fp/kernel/
 3fp/build/
-# LakeUI 是**目录联接**（指向 third_party/LakeUI），宿主构建才需要它。
-# 不加这条的话 git add -A 会顺着联接把第三方 UI 库纳入主仓（实测会带入 4 条路径）。
 3fp/LakeUI/
-# 样张本体体积大不入库（生成脚本 3fp/samples/tools/ 入库），规则同 testmedia/media/
-3fp/samples/media/
-
-# 测试媒体目录规范（testmedia/）：
-#   media/  测试视频素材（*.mp4 等实际媒体文件，体积大不入库）
-#   tmp/    临时产物（截图/pid/selftest 输出等，可随时删除）
-#   tools/  测试辅助小工具（enumtest 等，入库跟踪）
-#   *.ps1   测试操作脚本（入库跟踪）
-testmedia/media/
-testmedia/tmp/
-
-# 验收 harness 的产物与一次性实验脚本：驱动代码在 tools/ 与 3fp/tools/，跑出来的不入库
-tests/output/
-tests/experiments/
-
-testmedia/tools/*/bin/
-testmedia/tools/*/obj/
-
-# 根目录编译残留（手工 cl 编译的产物，勿入库；源文件 3fp/tools/verify_image_mode.cpp 入库）
-/verify_image_mode.obj
-
-# ── 整仓副本 / 备份快照（本机产物，勿入库；2026-09-30 追踪审查补）──
-# 3fc-followhand/ 是**嵌套 git 仓库**（自带 .git，整个项目树的一份副本，567 个文件）。
-#   git status 只显示为一行 `?? 3fc-followhand/`，但 `git add -A` 会顺着把它整个吞进主仓。
-# 3fc-backups/ 是 <日期>/ 形式的一次性备份快照（main-untracked-and-binary.tar 5.3 MB
-#   + 两份 1.3 MB patch）。两者此前都没有任何规则覆盖。
-/3fc-followhand/
-/3fc-backups/
-
-# 发布产物（NativeAOT + 第三方 DLL，190+ MB）
-publish/
-
-# 旧 AI 工具的会话临时产物（plan / 快照），内容已被 docs/ 与各里程碑实现覆盖
-.zcode/
-
-# 一次性 UI 自动化/调试脚本与 `_` 前缀探针：硬编码屏幕坐标、进程号或切某段脚本来跑，不可复用。
-# 已跟踪文件不会被 ignore 撤回，发现同类残留要 `git rm --cached` 显式移除。
-tools/debug/
-tools/_*.py
-tools/_*.ps1
-tools/_*.txt
-
-# 参考用的第三方 UI 库（GPL/付费双授权，仅作视觉参考，不参与构建）
-third_party/LakeUI/
-
-# 本机 git 对象库损坏恢复时的临时备份（勿提交）
-_corrupt_pack_backup/
-
-# WorkBuddy 工作记忆（本机 agent 日志与项目约定，不入库；文件保留在磁盘）
-.workbuddy-ai/
-
-# 内核基线追溯记录（tools/构建全部.ps1 生成，发布门禁据此校验产物内核 == 发布基线）
-# 是本机构建产物，每台机器/每次构建都可能不同，不入库。
-.3fc_kernel_sha
-
-# 内核归档包与门禁缓存都是验证/构建自己会重写的本机件，不入库。两棵内核树现在就是上游 578f80b，
-# 构建可复现；旧谱系那 67 条 ref 只剩这个文件，所以盘上的它别删（只是不再进版本库）。
-.3fc_kernel_baseline.bundle
-tools/probe_baseline_cache.txt
-
-# ── 调试残留（历次实机自测/崩溃排查产生，勿入库；2026-09-15 第二轮审查补）──
-/_*.log
-/_dumps/
-/_crash_*.txt
-/_probe.txt
-/_newsha.txt
-/_pscheck.txt
-/crash_trace_*.log
-
-# ── 本地工作目录（验证/评审/转储的临时产物，勿入库；2026-09-18 追踪审查补）──
-# 这些目录累计约 3.6 GB（.review_pr 独占 2.1 GB），此前未忽略 ⇒ 每次 git status 都冒出来。
-/.3fc_dumps/
-/.3fc_verify_*
-/.review_pr/
-/.verify_halffix/
-/.verify_pr_e2e/
-/.verify_rpe/
-
-# ── 根目录杂项（外部资料 / 驱动日志目录，勿入库）──
-/_hdr.png
-/lunarlake_factsheet.pdf
-/NVIDIA Corporation/
-
-# 崩溃取证运行产物（工具本身入库，运行数据不入库）
-tools/crashscope/runs/
-tools/crashscope/scenes/
-
-# 清理隔离区（一次性验证工程与历史产物，可确认后删除）
-_quarantine_*/
-
-# 内核构建清单（tools/构建全部.ps1 成功路径写出，发布门禁 [1/11] 的输入；每次构建都变，不入库）
-.3fc_kernel_build.json
-
-# Python 探针/门禁脚本的字节码缓存（每次跑都变，不入库）
-__pycache__/
-*.pyc
-
-# --- 2026-10-17 侵权隔离：内部台账与临时件绝不进公开仓 -------------------------------
-# origin 是公开仓（luoye-cpu/3FCompare，private=False），本仓实测有 17,991 个"未跟踪且
-# 未被忽略"条目：GB 级临时件、备份 bundle、真票据，以及文件名本身就在描述外置模块的台账。
-# 任何一次 git add -A 都会把它们一起发出去，所以按形状拦。要提交其中某一份就显式
-# git add -f <路径>；每条命中用 git check-ignore -v <路径> 自证。
-_3fc_tmp/
-_3fc_dumps/
-_3fp-fix/
+3fp/patches/
 3fp/_backup_*/
 3fp/_freshdev-*/
+/tools/AudioEndpointProbe/_obj/
+/tools/AudioEndpointProbe/*.exe
+
+# ── 本地工具状态与一次性脚本 ───────────────────────────────────────────────
+/.workbuddy/
+/.workbuddy-ai/
+/.zcode/
+/.arts/
+/.resultverify/
+/tools/debug/
+/tools/_*.py
+/tools/_*.ps1
+/tools/_*.txt
+/tools/probe_baseline_cache.txt
+/_wt_*/
+/_3fc_tmp/
+/_3fp-ai-subtitles/
+/_3fp-review/
+/_gui_test/
+/_p7_e2e/
+/_pr49_e2e/
+/_quarantine_*/
+/_recovery-*/
+/audit-baseline/
+/build/
+
+# 本地状态、设备数据与内核构建记录（构建/门禁自行重建）
+/endpoint-capabilities.json
+/debug.log
+/.3fc_kernel_baseline.bundle
+/.3fc_kernel_build.json
+/.3fc_kernel_sha
+/.3fc_dumps/
+/3fp/tools/debug.log
+
+# ── 敏感 / 私有过程件与历史扫描件 ─────────────────────────────────────────
+# 公开仓不得自动纳入：显式 git add -f 才能提交。
+_3fc_tmp/
+_3fp-fix/
 *.ticket
 FFF.HDRdp.Test.dll
-交接文档-*.md
 *侵权*.md
 *解锁*.md
 *中性*.md
 *审计*.md
 *ColorTransform*.md
 *HDRdp*.md
-# --- 2026-10-17 工作树收口：产物/临时/私有台账，不进库 -------------------------------
-# 判据：没有任何已跟踪代码引用它们（逐条 git check-ignore -v 自证）。忽略不是删除，
-# 文件仍在盘上；将来要收编就显式 git add -f。
-/recovery-*/
-/audit-baseline/
-/kit/
-/build/
-/.workbuddy/
-/.3fc_arm64_audit_pe.py
-/.3fc_arm64_audit_pe.py.txt
-/0
-/output_ffmpeg.pcm
-/synthetic_targeted.hevc
-/test_*.iamf
-/make_synth.ps1
-/sei_parse*.ps1
-/perf_test.cpp
-/3fp/ss5_live_7_1_4.wav
-# patch 工作区的临时快照与二进制
+docs/*DLL*
+docs/*授权*
+docs/交接-*.md
+docs/交接文档-*.md
+3fp/docs/*DLL*
+3fp/docs/*授权*
 *.BEFORE
 *.ABL-BASE
 *.WITH-OTHERS
-# 私有/敏感台账（文件名本身就是暴露面）
-docs/*DLL*
-3fp/docs/*DLL*
-docs/*授权*
-3fp/docs/*授权*
-# 交接台账（含种子路径与对外交付决策）与 patch 工作区里的源码副本
-docs/交接-*.md
-
-# 过程件（PR 正文、提交说明、源码快照）：本机保留，不入库
-3fp/patches/
-
-# ── 2026-11-11 审查追加：本地产物与一次性工作区，不入库 ──────────────────
-# 逐条核实过：git ls-files 对下列路径均为空（没有已跟踪文件被新规则遮蔽；
-# gitignore 本就不影响已跟踪文件，这里是防呆留痕）。
-# 注意 gitignore 不支持行尾注释，注释必须独立成行（首轮就栽在这上面）。
-# /dist/                        发布产物目录
-/dist/
-# /tests/media/                 测试媒体素材（体积大，规则同 testmedia/media/）
-/tests/media/
-# /_p7_e2e/                     一次性 E2E 工作区
-/_p7_e2e/
-# /_pr49_e2e/                   一次性 E2E 工作区
-/_pr49_e2e/
-# /3fp/samples/passthrough/     passthrough 样张（规则同 3fp/samples/media/）
-/3fp/samples/passthrough/
-# git worktree 工作区（_wt_base/_wt_bisect/_wt_perf13/_wt_pr49fix/_wt_pr49revert/_wt_pr54push）
-/_wt_*/
-
-# ── 2026-11-11 根仓整理追加 ─────────────────────────────────────────────
-# /test/                        prefetch 实测工作区（E1/route/scope/publish_probe）
-/test/
-# /third_party/build/           TP 树构建产物
-/third_party/build/
-# 一次性工作区（_3fc_tmp 系；审查/截图/PR 正文草稿，本机保留）
-/_3fc_tmp/
-/_3fc_tmp_lane/
-/_3fp-ai-subtitles/
-/_3fp-review/
-/_gui_test/
-# 本机状态与设备数据（.arts 工具状态；resultverify 验证运行件；endpoint 含本机设备 GUID）
-/.arts/
-/.resultverify/
-/endpoint-capabilities.json
-# 本机运行件：调试日志、内核基线包、宿主测试 DLL
-/debug.log
-/.3fc_kernel_baseline.bundle
-/.3fc_kernel_build.json
-/.3fc_kernel_sha
-/FFF.HDRdp.Test.dll
-# AudioEndpointProbe 构建产物（源码与 build.ps1 入库；_obj 不在全局 obj/ 规则内）
-/3fp/tools/AudioEndpointProbe/_obj/
-/3fp/tools/AudioEndpointProbe/*.exe

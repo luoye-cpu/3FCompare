@@ -27,6 +27,31 @@ public class LocalizationTests
             "语言表键集合不一致（缺键会原样显示键名）：" + string.Join(", ", missing));
     }
 
+    /// <summary>解锁文案必须是 V2：22 位二级码、旧 8 位码失效、VaultOnly 提示可读。</summary>
+    [Fact]
+    public void 解锁文案是V2且旧TOTP已失效()
+    {
+        var saved = LanguageManager.CurrentLanguage;
+        try
+        {
+            foreach (var lang in new[] { 0, 1 })
+            {
+                LanguageManager.SetLanguage(lang);
+                var body = LanguageManager.T("Unlock_Body");
+                var notice = LanguageManager.T("Unlock_VaultOnlyNotice");
+                Assert.Contains("22", body);
+                Assert.Contains("TOTP", body);
+                Assert.Contains("TPM", notice);
+                Assert.Contains("TBS", notice);
+                Assert.NotEqual("Unlock_VaultOnlyNotice", notice);
+            }
+        }
+        finally
+        {
+            LanguageManager.SetLanguage(saved);
+        }
+    }
+
     /// <summary>#19 新增的三个状态栏键在 zh / en 下都必须能取到真实文本（不能取到键名本身）。</summary>
     [Theory]
     [InlineData("Status_ModeRoutesFmt")]

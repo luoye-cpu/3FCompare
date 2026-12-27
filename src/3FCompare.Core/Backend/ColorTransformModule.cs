@@ -15,6 +15,11 @@ namespace _3FCompare.Core.Backend;
 /// </summary>
 public sealed class ColorTransformModule : IDisposable
 {
+    /// <summary>V2 姿态：Strong（TBS 时钟与 PCP 都可用）。</summary>
+    public const uint V2PostureStrong = 2;
+    /// <summary>V2 姿态：VaultOnly（PCP 可用，但本机没有 TBS 时钟）。</summary>
+    public const uint V2PostureVaultOnly = 4;
+
     private readonly nint _module;
     private readonly FffAnalyzeFrameFn? _analyze;
     private readonly FffResetFn? _reset;
@@ -222,7 +227,7 @@ public sealed class ColorTransformModule : IDisposable
 
     /// <summary>模块在盘上的"存在形态"（三态 + 旧件）。
     /// <para>为什么必须把它从 <see cref="TryOpen"/> 的那条 reason 字符串里独立出来：
-    /// 宿主要在"模块在、但锁着"时<b>提示输入解锁码</b>，在"模块不在"时<b>完全不提示</b>；
+    /// 宿主要在"模块在、但锁着"时<b>提示输入二级码</b>，在"模块不在"时<b>完全不提示</b>；
     /// 而这两者在握手层的表现是一样的（都是 <see cref="TryOpen"/> 返回 false），
     /// 只靠一句 reason 去分，等于把 UI 行为挂在一个给人看的字符串上。</para></summary>
     public enum ColorTransformPresence
@@ -237,16 +242,16 @@ public sealed class ColorTransformModule : IDisposable
         Ready,
     }
 
-    /// <summary>解锁码送进模块后的结果（对应模块 <c>AuthenticateResult</c> 加一层"够不到模块"）。</summary>
+    /// <summary>二级码送进模块后的结果（对应模块 <c>AuthenticateResult</c> 加一层"够不到模块"）。</summary>
     public enum UnlockOutcome
     {
         /// <summary>没能调用到模块（不在盘上 / 不含授权层 / 封送失败）⇒ 与"缺席"同义，不提示。</summary>
         Unreachable,
         /// <summary>码不对（模块返回 0）：可重试。</summary>
         Refused,
-        /// <summary>通过，且票据已落盘（模块返回 1）。</summary>
+        /// <summary>通过，且二级码已进 TPM 保险箱（模块返回 1）。</summary>
         Accepted,
-        /// <summary>通过，但票据写不进目标目录（模块返回 2）⇒ 仅本次进程有效，重启后要重输。</summary>
+        /// <summary>通过，但二级码没能进 TPM 保险箱（模块返回 2）⇒ 仅本次会话有效，重启后要重输。</summary>
         AcceptedNotPersisted,
     }
 
@@ -310,10 +315,45 @@ public sealed class ColorTransformModule : IDisposable
         }
     }
 
-    /// <summary>把一枚解锁码送进模块铸票。<b>不抛</b>；够不到模块一律答
+    /// <summary>读取 V2 的 TPM/TBS 姿态（0=不可用，1=降级，2=Strong，3=Rollback，
+    /// 4=VaultOnly）。<b>不抛、不装载模块实例</b>；旧件没有该导出时返回 false。
+    /// <para>UI 用它决定是否显示“没有 TBS，无法检测 TPM 时钟回滚”的提示；
+    /// 权限判定仍由模块自己完成，宿主不据此放行或拒绝。</para></summary>
+    public static bool TryGetV2Posture(out uint posture, string? directoryOverride = null)
+    {
+        posture = 0;
+        nint loaded = 0;
+        try
+        {
+            foreach (var candidate in CandidatePaths(directoryOverride ?? DefaultDirectoryOverride()))
+            {
+                loaded = NativeModuleLoader.Load(candidate);
+                if (loaded != 0) break;
+            }
+            if (loaded == 0) return false;
+
+            var address = NativeModuleLoader.Resolve(loaded, ColorTransformAbi.V2PostureEntryPointName);
+            if (address == 0) return false;
+            var read = Marshal.GetDelegateForFunctionPointer<FffV2PostureFn>(address);
+            posture = read();
+            return true;
+        }
+        catch
+        {
+            // 姿态是提示，不是授权判据：读不到就按“未知”处理，绝不弹错。
+            posture = 0;
+            return false;
+        }
+        finally
+        {
+            if (loaded != 0) NativeModuleLoader.Release(loaded);
+        }
+    }
+
+    /// <summary>把一枚二级码送进模块铸票。<b>不抛</b>；够不到模块一律答
     /// <see cref="UnlockOutcome.Unreachable"/>。
-    /// <para>模块自己负责"写票到哪儿"（host exe 同目录），宿主不介入路径决策——
-    /// 那条路径是本模块授权层的既有属性，动它等于把"票据落点"变成宿主的知识。</para>
+    /// <para>V2 只接受 22 字符 Base64url 二级码；V1 的 8 位 TOTP 会被模块按
+    /// malformed 拒绝。模块自己负责“写票到哪儿”和 TPM 保险箱，宿主不介入路径决策。</para>
     /// <para>码本身<b>绝不</b>进日志：只记结果与原因。</para></summary>
     public static UnlockOutcome TryAuthenticate(string code, out string? detail,
         string? directoryOverride = null)
@@ -332,7 +372,7 @@ public sealed class ColorTransformModule : IDisposable
             }
             if (loaded == 0)
             {
-                detail = $"{ColorTransformAbi.ModuleFileName} 未装载，无法提交解锁码";
+                detail = $"{ColorTransformAbi.ModuleFileName} 未装载，无法提交二级码";
                 return UnlockOutcome.Unreachable;
             }
 
@@ -349,7 +389,11 @@ public sealed class ColorTransformModule : IDisposable
             if (result == ColorTransformAbi.AuthenticateAcceptedAndSaved) return UnlockOutcome.Accepted;
             if (result == ColorTransformAbi.AuthenticateAcceptedNotPersisted)
                 return UnlockOutcome.AcceptedNotPersisted;
-            if (result == ColorTransformAbi.AuthenticateRefused) return UnlockOutcome.Refused;
+            if (result == ColorTransformAbi.AuthenticateRefused)
+            {
+                detail = "模块拒绝了二级码（格式不符、校验失败或仍在锁定）";
+                return UnlockOutcome.Refused;
+            }
             // 读不懂的返回码不能当成"码不对"：那会让对话框再要一次输入，
             // 而真相是我们与模块的答复形状对不上了（多半是版本不同水）。
             detail = $"模块返回未知值 {result}";
@@ -357,7 +401,7 @@ public sealed class ColorTransformModule : IDisposable
         }
         catch (Exception ex)
         {
-            detail = $"提交解锁码异常 {ex.GetType().Name}: {ex.Message}";
+            detail = $"提交二级码异常 {ex.GetType().Name}: {ex.Message}";
             return UnlockOutcome.Unreachable;
         }
         finally
@@ -494,7 +538,7 @@ public sealed class ColorTransformModule : IDisposable
                     error = "模块拒绝了入参（InvalidArgument）：边数据或结构版本不符";
                     return false;
                 case ColorTransformAbi.ResultUnauthorized:
-                    // 表是解锁时拿到的，票据在进程存活期内到期或被撤。不是本帧的问题，
+                    // 表是解锁时拿到的，V2 票据/二级码在进程存活期内到期或被撤。不是本帧的问题，
                     // 也不是入参错：按"模块不再产出"处理，回落基底并留一句可诊断的话。
                     error = "模块授权已失效（Unauthorized）：停止注入，画面按基底出";
                     return false;

@@ -36,7 +36,16 @@ function Get-Fingerprint([string]$root) {
         if ($f -match '\\(bin|obj)\\') { continue }
         $ext = [System.IO.Path]::GetExtension($f)
         if ($ext -ne '.cs' -and $ext -ne '.axaml') { continue }
-        $hash = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLowerInvariant()
+        # 不依赖 Get-FileHash：MSBuild 子进程里 Windows PowerShell 的模块自动加载
+        # 可能不可用（2026-11-24 dotnet build 实测 CommandNotFoundException）。
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $stream = [System.IO.File]::OpenRead($f)
+            try { $bytes = $sha.ComputeHash($stream) }
+            finally { $stream.Dispose() }
+        }
+        finally { $sha.Dispose() }
+        $hash = [System.BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
         [pscustomobject]@{ Rel = $f.Substring($root.Length + 1).Replace('\', '/'); Hash = $hash }
     }
     $sorted = $rows | Sort-Object Rel

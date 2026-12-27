@@ -5,7 +5,7 @@ using _3FCompare.Core.Diagnostics;
 namespace _3FCompare.Core.Backend;
 
 /// <summary>
-/// 「模块在盘上但没解锁」时，宿主 UI 收解锁码的**唯一收口**。
+/// 「模块在盘上但没解锁」时，宿主 UI 收二级码的**唯一收口**。
 ///
 /// <para><b>为什么必须有这一层</b>：Core 不认识 Avalonia，而"弹一个输入框"只能是 UI 的事；
 /// 同时这件事又必须由"装载失败"那一侧发起。于是把请求做成可注入的委托：
@@ -14,7 +14,7 @@ namespace _3FCompare.Core.Backend;
 /// <para><b>三条口径</b>：
 /// <b>① 每进程至多一次</b>——9 路会话会各自走到"未解锁"，没有闩就会弹 9 个框；
 /// <b>② 没人注册就永远不提示</b>——自测与无人值守的依赖，也是"没 DLL 不提示"的另一半保险；
-/// <b>③ 解锁码本身绝不进日志</b>——只记"请求了 / 成功了 / 拒绝了"。</para>
+/// <b>③ 二级码本身绝不进日志</b>——只记"请求了 / 成功了 / 拒绝了"。</para>
 ///
 /// <para>委托的返回值是"最终是否解锁成功"：输码、校验、重试、放弃这一整套闭环都在 UI 里
 /// （UI 才知道怎么把"码不对"说给人听），Core 只关心结果，成功后重新装载即可。</para>
@@ -49,7 +49,7 @@ public static class ColorTransformUnlock
         {
             var unlocked = await requester().ConfigureAwait(false);
             AppLog.Info("ColorTransform", unlocked
-                ? "解锁码已被模块接受"
+                ? "二级码已被模块接受"
                 : "解锁未完成（用户取消或码不对）⇒ 本次按基础层出画");
             return unlocked;
         }

@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
+using System.Threading.Channels;
 using _3FCompare.Core.Backend.Interop;
 using _3FCompare.Core.Diagnostics;
 using _3FCompare.Core.Display;
@@ -117,6 +119,22 @@ public sealed class Fff3FpEngine : IPlayerEngine
     {
         private readonly EngineSessionOptions _options;
         private nint _handle;
+        private OpenAttempt? _pendingOpen;
+        // 仅持有 _pendingOpen 的打开任务访问。取消等待超时后，仍须避免新 Open 排到旧 Close 前面。
+        private bool _cancelledOpenClosePending;
+
+        private sealed class OpenAttempt(CancellationToken cancellationToken)
+        {
+            public CancellationToken CancellationToken { get; } = cancellationToken;
+            // 同步回调可能在 Open 返回前到达。缓冲通知，且不在原生线程内运行等待方。
+            public Channel<EngineEvent> Events { get; } = Channel.CreateUnbounded<EngineEvent>(new()
+            {
+                SingleReader = true,
+                AllowSynchronousContinuations = false,
+            });
+            public int Started;
+            public int Enqueued;
+        }
         /// <summary>帧边数据环导出的可用性闩（1=盘上 DLL 没有这个导出）。
         /// 见 <see cref="CopyFrameSideDataAfter"/>：老内核上这是恒定答案，
         /// 闩一次就把每帧一次的异常与 P/Invoke 省掉。</summary>
@@ -179,16 +197,8 @@ public sealed class Fff3FpEngine : IPlayerEngine
         /// 轮询线程每 16ms 调 ReadSnapshot，而 RemoveSlotAt 刻意把 Dispose 放在 _gate 锁外，
         /// 二者可以并发 ⇒ 拿着正在销毁的句柄进 GetSnapshot 就是 use-after-free。
         ///
-        /// ⚠ 必须用<b>读写锁</b>而不是普通 lock：
-        /// FFF3FP_Open 是耗时调用（数百 ms～数秒，在线程池线程上执行）。若用独占 lock，
-        /// 它持锁期间 UI 线程的轮询 ReadSnapshot 会全部阻塞在锁上；UI 线程一旦停止泵消息，
-        /// 依赖窗口消息推进的原生流程就有被拖死的风险，且自测看门狗也投递在 UI 线程上，
-        /// 会连带失效 ⇒ 从"卡住后退出"退化成"永久挂起"。
-        /// 读写锁的语义：
-        ///   · 读锁 = 绝大多数短小调用（快照/播放/定位/探针…）⇒ 彼此可并发，UI 线程不被挡；
-        ///   · 写锁 = 仅 Dispose 的 Destroy ⇒ 独占，且会等所有在飞的读锁退出，
-        ///     从而在"取句柄"与"销毁句柄"之间建立真正的互斥，消除 use-after-free。
-        /// Open 走读锁：它不销毁句柄，与并发读快照的语义和加锁前完全一致。</summary>
+        /// 读锁允许快照、播放和 Open 入队等调用并发；Open 的就绪等待在锁外。
+        /// Dispose 独占写锁，等待所有在飞的读锁退出后再关闭并销毁句柄。</summary>
         /// 递归策略选 SupportsRecursion 而非 NoRecursion：原实现是 <c>lock</c>（完全可重入），
         /// 若某条调用链上存在"持读锁时又进入另一个 WithNative"的嵌套路径（例如原生同步回调
         /// 里再发一次查询），NoRecursion 会直接抛 LockRecursionException —— 在未被测试覆盖
@@ -208,7 +218,8 @@ public sealed class Fff3FpEngine : IPlayerEngine
         // iamfBinaural 后内核再 bump 到 10，尾追加 audioBinaural（通用声道床双耳渲染）
         // 后再 bump 到 11；仍发旧值会让每次 ReadSnapshot 失败并落进
         // "尚未打开媒体"误报（内核 redo 轮缺陷 E 同款事故）。
-        internal const uint SnapshotVersion = 21;
+        // v22 追加输入/错误诊断，v23 追加音频透传状态；两棵内核均严格要求 23。
+        internal const uint SnapshotVersion = 23;
         private static readonly int PixelProbeSize = Marshal.SizeOf<Fff3FpVideoPixelProbe>();
         private static readonly int RenderTargetInfoSize = Marshal.SizeOf<Fff3FpRenderTargetInfo>();
         private static readonly int HdrSignalDiagnosticsSize = Marshal.SizeOf<Fff3FpHdrSignalDiagnostics>();
@@ -375,7 +386,7 @@ public sealed class Fff3FpEngine : IPlayerEngine
                 {
                     var unlocked = await ColorTransformUnlock.RequestOnceAsync().ConfigureAwait(false);
                     if (!unlocked) return;
-                    // 票据已落盘：直接按已解锁重新走一遍装载（不必等重试线程）。
+                    // 二级码已被接受：直接按已解锁重新走一遍装载（不必等重试线程）。
                     AppLog.Info("ColorTransform", "解锁成功 ⇒ 重新装载模块");
                     StartColorTransformPump();
                 }
@@ -649,13 +660,25 @@ public sealed class Fff3FpEngine : IPlayerEngine
                 return; // 已释放/非法句柄，静默忽略
             }
 
-            var json = detailJsonUtf8 == 0
-                ? string.Empty
-                : Marshal.PtrToStringUTF8(detailJsonUtf8) ?? string.Empty;
-
             try
             {
-                EngineEvent?.Invoke(this, new EngineEvent((EngineEventType)eventType, json));
+                if (Volatile.Read(ref _disposedFlag) != 0) return;
+                var json = detailJsonUtf8 == 0
+                    ? string.Empty
+                    : Marshal.PtrToStringUTF8(detailJsonUtf8) ?? string.Empty;
+                var notification = new EngineEvent((EngineEventType)eventType, json);
+                var attempt = Volatile.Read(ref _pendingOpen);
+                if (attempt is not null && Volatile.Read(ref attempt.Started) != 0)
+                {
+                    if (notification.Type == EngineEventType.OpenCompleted &&
+                        attempt.CancellationToken.IsCancellationRequested)
+                        return;
+
+                    if (notification.Type is EngineEventType.OpenCompleted or EngineEventType.Error or EngineEventType.StateChanged)
+                        attempt.Events.Writer.TryWrite(notification);
+                }
+
+                EngineEvent?.Invoke(this, notification);
             }
             catch
             {
@@ -663,41 +686,231 @@ public sealed class Fff3FpEngine : IPlayerEngine
             }
         }
 
+        /// <summary>只做路径分类，不访问共享：UNC 直接判定，盘符路径用
+        /// GetDriveTypeW（本地系统调用，不会触发 SMB 认证）。真正的存在性、
+        /// 权限与超时由内核 OpenNetwork 的后台打开 Job 负责。</summary>
+        private static bool IsNetworkMediaPath(string path)
+        {
+            try
+            {
+                var trimmed = path.Trim();
+                if (Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) &&
+                    (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+                     uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+                var full = Path.GetFullPath(trimmed);
+                // \\?\UNC\ 是扩展长度 UNC；\\?\C:\ 是扩展长度本地路径，
+                // 不能因为同样以两个反斜杠开头就误走网络入口。
+                if (full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return true;
+                if (full.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase)) return false;
+                if (full.StartsWith(@"\\", StringComparison.Ordinal)) return true;
+                var root = Path.GetPathRoot(full);
+                // DRIVE_REMOTE = 4
+                return root is { Length: >= 2 } &&
+                    Fff3FpNative.GetDriveTypeW(root) == 4;
+            }
+            catch
+            {
+                // 无法归一化交给原生路径校验给出明确错误，不在这里吞成网络路径。
+                return false;
+            }
+        }
+
         public Task OpenAsync(string localPath, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(localPath);
             ThrowIfDisposed();
-            InvalidateMediaInfoCache();
+            if (cancellationToken.IsCancellationRequested)
+                return Task.FromCanceled(cancellationToken);
 
-            // 简化版打开：同步调用原生 Open，异步包装（上游托管层用异步线程 + 取消队列；骨架阶段先同步）。
-            return Task.Run(() =>
+            var attempt = new OpenAttempt(cancellationToken);
+            if (Interlocked.CompareExchange(ref _pendingOpen, attempt, null) is not null)
+                return Task.FromException(new EngineException((int)FffResult.InvalidState, "此会话正在打开媒体。"));
+
+            // 即使在排队期间取消，也要跑 finally 归还 _pendingOpen。
+            return Task.Run(() => OpenCoreAsync(localPath, attempt));
+        }
+
+        private async Task OpenCoreAsync(string localPath, OpenAttempt attempt)
+        {
+            var cancellationToken = attempt.CancellationToken;
+            var prefetchUpdated = false;
+            try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                // OpenAsync 跑在线程池线程上，同样必须与 Dispose 互斥：
-                // 否则"打开文件的同时关闭这一路"会拿到已销毁句柄（use-after-free，不可 catch）。
+                var networkPath = IsNetworkMediaPath(localPath);
+                var operation = networkPath ? "FFF3FP_OpenNetwork" : "FFF3FP_Open";
                 WithNative(h =>
                 {
-                    var result = Fff3FpNative.FFF3FP_Open(h, localPath);
-                    if (result == FffResult.ResourceExhausted)
-                    {
-                        // 预算拒绝：错误码是明确的，但内核消息是给开发者看的英文+数字。
-                        // 这里翻成人话，并把内核算出的实际数字留在括号里备用。
-                        throw new EngineException((int)result,
-                            MemoryBudgetRejectedMessage(LastError(h)));
-                    }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (_cancelledOpenClosePending && !ObserveCancelledOpenClose(h))
+                        throw new EngineException((int)FffResult.InvalidState, "上一次打开仍在关闭，请稍后重试。");
+                    InvalidateMediaInfoCache();
+                    Volatile.Write(ref attempt.Started, 1);
+                    var result = networkPath
+                        ? Fff3FpNative.FFF3FP_OpenNetwork(h, localPath)
+                        : Fff3FpNative.FFF3FP_Open(h, localPath);
                     if (result != FffResult.Success)
-                        throw new EngineException((int)result, $"FFF3FP_Open 失败: {result} ({LastError(h)})");
+                        throw OpenException(operation, result, LastError(h));
+                    Volatile.Write(ref attempt.Enqueued, 1);
                 });
-                // 换文件：presentation index 重来，环里若还留着**上一个文件**的条目，
-                // 它们会被当成新流的小帧号选中 ⇒ 把上个文件的变换套到这个文件上。必须复位。
+
+                // 在原生入队成功后才开始监听 token。取消完成前先 Close，且本次仍占有打开槽位。
+                var opened = await WaitForNativeOpenAsync(attempt.Events.Reader, operation,
+                    ReadOpenState, () => WithNative(LastError), cancellationToken).ConfigureAwait(false);
+                if (!opened)
+                {
+                    Interlocked.Exchange(ref attempt.Enqueued, 0);
+                    throw new OperationCanceledException("打开期间会话已关闭。");
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                ThrowIfDisposed();
+                InvalidateMediaInfoCache();
                 OnColorTransformStreamRestart();
                 _openedPath = localPath;
-                // 预取接线：打开成功即把"当前媒体 + 同目录邻居"推给内核 PrefetchService
-                //（进程级、无句柄）。Broadcaster 内部已吞掉一切失败（缺导出 / InvalidArgument /
-                // 异常），绝不冒泡到播放路径或 UI；重复打开同会话只更新计划、不重复计数。
                 PrefetchPlanBroadcaster.OnMediaOpened(localPath);
-                Interlocked.Exchange(ref _prefetchArmed, 1);
-            }, cancellationToken);
+                // Broadcaster 每次更新都计数。重开同一会话时归还旧计数。
+                if (Interlocked.Exchange(ref _prefetchArmed, 1) != 0)
+                    PrefetchPlanBroadcaster.OnMediaClosed();
+                prefetchUpdated = true;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (Volatile.Read(ref _disposedFlag) != 0)
+                    throw new OperationCanceledException("打开期间会话已释放。");
+            }
+            catch (OperationCanceledException)
+            {
+                if (Volatile.Read(ref attempt.Enqueued) != 0)
+                {
+                    try
+                    {
+                        if (WithNative(h => ClosePendingOpen(h, attempt)))
+                        {
+                            _cancelledOpenClosePending = true;
+                            await WaitForCancelledOpenCloseAsync().ConfigureAwait(false);
+                        }
+                    }
+                    catch (ObjectDisposedException) { /* Dispose 已接管关闭。 */ }
+                    catch (EngineException ex)
+                    {
+                        AppLog.Warn("Fff3Fp", $"取消打开后读取关闭状态失败: {ex.Message}");
+                    }
+                }
+                if (prefetchUpdated) ReleasePrefetch();
+                throw;
+            }
+            catch (Exception ex) when (Volatile.Read(ref _disposedFlag) != 0 &&
+                ex is ObjectDisposedException or ChannelClosedException)
+            {
+                throw new OperationCanceledException("打开期间会话已释放。", ex);
+            }
+            finally
+            {
+                Interlocked.CompareExchange(ref _pendingOpen, null, attempt);
+            }
+        }
+
+        private PlayerState ReadOpenState() => WithNative(ReadOpenState);
+
+        private static PlayerState ReadOpenState(nint handle)
+        {
+            var snapshot = new Fff3FpSnapshot { Size = (uint)SnapshotSize, Version = SnapshotVersion };
+            Check(Fff3FpNative.FFF3FP_GetSnapshot(handle, ref snapshot), SnapshotOpLabel);
+            return (PlayerState)snapshot.State;
+        }
+
+        private bool ObserveCancelledOpenClose(nint handle)
+        {
+            if (ReadOpenState(handle) is not (PlayerState.Closed or PlayerState.Idle)) return false;
+            _cancelledOpenClosePending = false;
+            return true;
+        }
+
+        // 测试可直接驱动原生事件和快照，无需加载播放器 DLL。
+        internal static async Task<bool> WaitForNativeOpenAsync(ChannelReader<EngineEvent> events, string operation,
+            Func<PlayerState> readState, Func<string> readLastError, CancellationToken cancellationToken)
+        {
+            while (true)
+            {
+                var notification = await events.ReadAsync(cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                var state = readState();
+                if (state is PlayerState.Closed or PlayerState.Idle)
+                    return false;
+
+                // OpenCompleted 在发布 Ready 及媒体信息之后发出。
+                if (notification.Type == EngineEventType.OpenCompleted &&
+                    state is PlayerState.Ready or PlayerState.Playing or PlayerState.Paused or PlayerState.Ended)
+                    return true;
+
+                if (notification.Type != EngineEventType.Error || state != PlayerState.Failed)
+                    continue;
+
+                var (result, detail, terminal) = ReadOpenError(notification.DetailJson);
+                if (terminal)
+                    throw OpenException(operation, result, detail ?? notification.DetailJson);
+
+                // 旧 DLL 的 Error 没有终态标记。忽略排在真正失败通知之前的非终态消息。
+                var lastError = readLastError();
+                if (detail is null || string.Equals(detail, lastError, StringComparison.Ordinal))
+                    throw OpenException(operation, result, detail ?? lastError);
+            }
+        }
+
+        private static (FffResult Result, string? Message, bool Terminal) ReadOpenError(string json)
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(json);
+                var root = document.RootElement;
+                if (root.ValueKind == JsonValueKind.Object)
+                {
+                    var result = root.TryGetProperty("result", out var code) &&
+                        code.ValueKind == JsonValueKind.Number && code.TryGetInt32(out var value)
+                        ? (FffResult)value : FffResult.NativeFailure;
+                    var message = root.TryGetProperty("message", out var detail) && detail.ValueKind == JsonValueKind.String
+                        ? detail.GetString() : null;
+                    var terminal = root.TryGetProperty("terminal", out var flag) && flag.ValueKind == JsonValueKind.True;
+                    return (result, message, terminal);
+                }
+            }
+            catch (JsonException) { /* 旧 DLL 可回退至 GetLastError。 */ }
+            return (FffResult.NativeFailure, null, false);
+        }
+
+        private static EngineException OpenException(string operation, FffResult result, string detail)
+            => new((int)result, result == FffResult.ResourceExhausted
+                ? MemoryBudgetRejectedMessage(detail)
+                : $"{operation} 失败: {result} ({detail})");
+
+        // 调用方持 _nativeGate。Close 只取消这次已入队的 Open，且 Dispose 和 token 只会做一次。
+        private static bool ClosePendingOpen(nint handle, OpenAttempt attempt)
+        {
+            if (Interlocked.Exchange(ref attempt.Enqueued, 0) == 0) return false;
+            try
+            {
+                Check(Fff3FpNative.FFF3FP_Close(handle), "FFF3FP_Close");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn("Fff3Fp", $"取消打开时关闭失败: {ex.Message}");
+                return false;
+            }
+        }
+
+        private async Task WaitForCancelledOpenCloseAsync()
+        {
+            // Close 已使作业代次失效。给队列一点时间清理，再允许同一会话重试。
+            // 即使内核仍卡在不可中断的调用，也只等到这个上限；Dispose 则直接接管收尾。
+            var deadline = Environment.TickCount64 + 1000;
+            while (Volatile.Read(ref _disposedFlag) == 0)
+            {
+                if (WithNative(ObserveCancelledOpenClose) || Environment.TickCount64 >= deadline)
+                    return;
+                await Task.Delay(20).ConfigureAwait(false);
+            }
         }
 
         public void Play()
@@ -1311,14 +1524,6 @@ public sealed class Fff3FpEngine : IPlayerEngine
         {
             EngineEvent = null; // 脱离回调，防止释放后仍在触发
 
-            // 预取归还：本会话曾成功打开过媒体才归还一次活动计数；退到 0 时 Broadcaster 自会
-            // 推空计划取消内核 worker 的等待。放在取写锁之前——这是进程级调用，不碰原生句柄。
-            if (Interlocked.Exchange(ref _prefetchArmed, 0) != 0)
-            {
-                PrefetchPlanBroadcaster.OnMediaClosed();
-                LogPrefetchCountersOnClose();
-            }
-
             // ⚠ 泵的收尾必须在**取写锁之前**：泵线程是读锁的常客，而下面的
             // EnterWriteLock 会等所有在飞的读锁退出 ⇒ 若在持写锁之后才 Join，
             // 就成了"写锁等读锁、Join 等线程"的死锁（泵线程下一趟要取读锁）。
@@ -1356,14 +1561,14 @@ public sealed class Fff3FpEngine : IPlayerEngine
                 // 原子守卫：并发 Dispose 只有一个线程能进入销毁路径，杜绝 double-free
                 if (Interlocked.Exchange(ref _disposedFlag, 1) != 0) return;
 
+                var pending = Volatile.Read(ref _pendingOpen);
+                pending?.Events.Writer.TryComplete();
                 if (_handle != 0)
                 {
                     var handle = _handle;
-                    // 先置 0 再 Destroy：即使此刻有线程正准备发起别的原生调用，
-                    // 它取到的也是 0 而不是一个即将无效的句柄。
+                    // Destroy 会等待 worker 退出。先取消已提交的 Open，让在飞 I/O 尽早退场。
+                    if (pending is not null) ClosePendingOpen(handle, pending);
                     _handle = 0;
-                    // 原生声明为 void（FFF.Player.Api.h）：早期这里按 FffResult 声明，
-                    // 实际读到的是 RAX 里的垃圾值（无人使用 ⇒ 一直没暴露，但声明必须对齐真实 ABI）。
                     Fff3FpNative.FFF3FP_Destroy(handle);
                 }
             }
@@ -1371,6 +1576,7 @@ public sealed class Fff3FpEngine : IPlayerEngine
             {
                 _nativeGate.ExitWriteLock();
             }
+            ReleasePrefetch();
             if (_callbackContext.IsAllocated)
                 _callbackContext.Free();
 
@@ -1383,6 +1589,13 @@ public sealed class Fff3FpEngine : IPlayerEngine
             }
 
             GC.SuppressFinalize(this);
+        }
+
+        private void ReleasePrefetch()
+        {
+            if (Interlocked.Exchange(ref _prefetchArmed, 0) == 0) return;
+            PrefetchPlanBroadcaster.OnMediaClosed();
+            LogPrefetchCountersOnClose();
         }
 
         /// <summary>会话关闭时把预取四计数（hits/misses/lru/trim）写一行带路径的

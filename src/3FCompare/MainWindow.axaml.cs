@@ -308,7 +308,7 @@ public partial class MainWindow : Window
         // 对比模式的 Win32 裁剪接线（新逻辑全部在 MainWindow.CompareCrop.cs，此处只挂时机）
         WireCompareCrop();
 
-        // 外部色彩变换模块的解锁入口（docs/78）：**只有盘上有那枚模块且它没解锁**时
+        // 外部色彩变换模块的 V2 二级码入口（docs/78）：**只有盘上有那枚模块且它没解锁**时
         // Core 侧才会来请求一次；注册与否就是"有没有人能弹框"——
         // 自测 / 无人值守模式刻意不注册 ⇒ 恒不提示（否则无人值守会被一个模态框挂死）。
         // 请求发生在后台线程上，所以这里负责切回 UI 线程；绝不 await（打开编排的关键路径）。
@@ -431,7 +431,11 @@ public partial class MainWindow : Window
             {
                 new FilePickerFileType("Media")
                 {
-                    Patterns = new[] { "*.mp4", "*.mkv", "*.mov", "*.webm", "*.avi", "*.ts", "*.m2ts", "*.flv", "*.wmv" },
+                    Patterns = new[] { "*.mp4", "*.mkv", "*.mov", "*.webm", "*.avi", "*.ts", "*.m2ts", "*.flv", "*.wmv",
+                        "*.dng", "*.cr2", "*.cr3", "*.crw", "*.nef", "*.nrw", "*.arw", "*.srf", "*.sr2",
+                        "*.raf", "*.orf", "*.rw2", "*.rwl", "*.pef", "*.srw", "*.3fr", "*.fff", "*.iiq",
+                        "*.mos", "*.mrw", "*.x3f", "*.gpr", "*.erf", "*.kdc", "*.k25", "*.dcr", "*.raw",
+                        "*.rwz", "*.mef" },
                 },
                 FilePickerFileTypes.All,
             },
@@ -814,7 +818,11 @@ public partial class MainWindow : Window
                 {
                     new FilePickerFileType("Media")
                     {
-                        Patterns = new[] { "*.mp4", "*.mkv", "*.mov", "*.webm", "*.avi", "*.ts", "*.m2ts", "*.flv", "*.wmv" },
+                        Patterns = new[] { "*.mp4", "*.mkv", "*.mov", "*.webm", "*.avi", "*.ts", "*.m2ts", "*.flv", "*.wmv",
+                            "*.dng", "*.cr2", "*.cr3", "*.crw", "*.nef", "*.nrw", "*.arw", "*.srf", "*.sr2",
+                            "*.raf", "*.orf", "*.rw2", "*.rwl", "*.pef", "*.srw", "*.3fr", "*.fff", "*.iiq",
+                            "*.mos", "*.mrw", "*.x3f", "*.gpr", "*.erf", "*.kdc", "*.k25", "*.dcr", "*.raw",
+                            "*.rwz", "*.mef" },
                     },
                     FilePickerFileTypes.All,
                 },

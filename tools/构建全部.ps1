@@ -17,6 +17,10 @@ param(
 $ErrorActionPreference = "Stop"
 $ProjectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $ForkRoot = Join-Path $ProjectRoot "third_party\fff_project"
+# LibRaw 运行库：RAW 内核以 /DELAYLOAD 依赖它，运行时从 FFF.Native.dll 所在目录
+# 加载。构建后的 bin / 冒烟目录 / publish 运行目录都必须与内核成对落盘；否则
+# “开发机能跑 RAW、部署目录却打不开”会是静默功能缺失。
+$LibRawDllSrc = Join-Path $ForkRoot "third_party\libraw\bin\x64\libraw.dll"
 
 # ---- 内核基线（改基线 = 改这里；必须同时是归档 tag 指向的提交）----
 # 单一真源：tools/发布门禁.ps1 的 [1/11] 用正则从这里提取 $KernelBaselineSha，
@@ -43,7 +47,7 @@ $ForkRoot = Join-Path $ProjectRoot "third_party\fff_project"
 #   PlayerApiVersion 16→17 的原因与上面那条不同 —— 这次**没有**改 FFF3FPConfiguration，
 #   而是给 FFF3FPSnapshot **尾部追加**了 5 个 ST 2094 诊断字段（+动态元数据注入 API 的 3 个导出）。
 #   GetSnapshot 的判据是 `size < sizeof(FFF3FPSnapshot)` 就拒绝，所以托管侧必须同批加长；
-#   两侧实测均为 368 B（见 docs/58 §11.5）。导出面 87→90。
+#   两侧实测均为 368 B（见 3fp/docs/58 §11.5）。导出面 87→90。
 #   回滚点：3fcompare-kernel-2026.9.30.1 / 394099019aaff37c4b6ce482c2e835527e5b124a
 #
 # 2026-10-20 基线 = 上游 578f80b（PR #31）本身。出货树此前那 2 笔本地提交不再保留：逐行对撞后
@@ -254,15 +258,31 @@ if (-not $SkipIamf) {
     }
     Write-Host "   ✅ IAMF 已核：内核含 IAMF_decoder_open（强制携带形态）" -ForegroundColor Green
 }
+# RAW 能力不是本脚本能“造”的：内核源码在 3fp/kernel 时，这里构建的出货树仍可能
+# 不含 LibRaw。必须把“这份 DLL 没有 RAW”显式打出来，避免部署目录里躺着 libraw.dll
+# 却永远打不开 RAW，误以为构建成功就等于能力到货。
+$BuiltKernelText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $ForkRoot "FFF.Native\x64\$Configuration\FFF.Native.dll")))
+if (-not ($BuiltKernelText.Contains("libraw.dll") -and $BuiltKernelText.Contains("FFF3FP_GetRawInfo"))) {
+    Write-Host "   ⚠ 本次构建的 FFF.Native.dll 不含 RAW 标识（libraw.dll / FFF3FP_GetRawInfo）——" -ForegroundColor Yellow
+    Write-Host "     libraw.dll 仍会部署到 bin/运行目录，但打开 RAW 只会走 NotSupported；" -ForegroundColor Yellow
+    Write-Host "     要出货 RAW 能力，需先把 3fp/kernel 的改动合入 third_party/fff_project 后重建。" -ForegroundColor Yellow
+} else {
+    Write-Host "   ✅ 内核 RAW 标识已核（libraw.dll + FFF3FP_GetRawInfo）" -ForegroundColor Green
+}
 
 Write-Host "=== [4/4] 部署 DLL 到应用与冒烟目录 ==="
+if (-not (Test-Path -LiteralPath $LibRawDllSrc -PathType Leaf)) {
+    throw "找不到 LibRaw 运行库：$LibRawDllSrc —— RAW 内核用 /DELAYLOAD 依赖它，缺库的部署目录打不开 RAW。请确认 third_party\libraw\bin\x64 资产完整。"
+}
 function Deploy-To($targetDir) {
     New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
     Copy-Item (Join-Path $ForkRoot "FFF.Native\x64\$Configuration\FFF.Native.dll") $targetDir -Force
     Get-ChildItem (Join-Path $ForkRoot "runtime\*.dll") | ForEach-Object { Copy-Item $_.FullName $targetDir -Force }
     $assDll = Get-ChildItem (Join-Path $ForkRoot "third_party\vcpkg_installed\x64-windows\bin\ass-9.dll") -ErrorAction SilentlyContinue
     if ($assDll) { Copy-Item $assDll.FullName $targetDir -Force }
-    Write-Host "  已部署 -> $targetDir"
+    # 与 FFF.Native.dll 同目录：RawStillSource::EnsureRuntime 从内核所在目录加载。
+    Copy-Item -LiteralPath $LibRawDllSrc -Destination $targetDir -Force
+    Write-Host "  已部署 -> $targetDir（含 libraw.dll）"
 }
 
 Deploy-To (Join-Path $ProjectRoot "src\3FCompare\bin\$Configuration\net11.0-windows")
@@ -326,6 +346,11 @@ if ($NoRunDirDeploy) {
         }
         $runAss = Join-Path $ForkRoot "third_party\vcpkg_installed\x64-windows\bin\ass-9.dll"
         if (Test-Path -LiteralPath $runAss) { Copy-Item -LiteralPath $runAss -Destination $RunDir -Force }
+        # RAW 依赖必须与散装内核同目录；运行目录不是 bin，少了它只有到打开 RAW 才暴露。
+        Copy-Item -LiteralPath $LibRawDllSrc -Destination (Join-Path $RunDir "libraw.dll") -Force
+        $libRawHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $RunDir "libraw.dll")).Hash
+        $libRawSrcHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $LibRawDllSrc).Hash
+        if ($libRawHash -ne $libRawSrcHash) { throw "运行目录 libraw.dll 哈希 $libRawHash ≠ 源 $libRawSrcHash —— 部署没真正落地" }
         $after = Get-ShaShort (Join-Path $RunDir "FFF.Native.dll")
         $built = Get-ShaShort $KernelDllSrc
         # 部署后自证：运行目录那份必须与刚构建的那份同哈希，否则这行就是红的来源。

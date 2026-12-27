@@ -1,8 +1,12 @@
 using System;
+using System.Threading;
+using System.Threading.Tasks;
 using Avalonia;
 using _3FCompare.Controls;
+using _3FCompare.Core.Backend;
 using _3FCompare.Core.Display;
 using _3FCompare.Platform;
+using _3FCompare.Services;
 
 namespace _3FCompare;
 
@@ -196,8 +200,19 @@ public partial class MainWindow
     /// <para><b>同一条带不会静默改写用户的重复选择</b>：这里不做去重、不重排，
     /// 只做越界钳制。旧 <c>NormalizeRoute</c> 用 <c>used[]</c> 把重复路号换成别的路，
     /// 那是网格"排列"语义的要求；拉动的带表允许重复，故**不能**套用同一套归一化。</para></summary>
-    internal void SetWipeRoutes(int[]? routes)
+    internal async void SetWipeRoutes(int[]? routes)
     {
+        try { await SetWipeRoutesAsync(routes); }
+        catch (Exception ex)
+        {
+            _3FCompare.Core.Diagnostics.AppLog.Warn("Mirror",
+                $"带表更新失败：{ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private async Task SetWipeRoutesAsync(int[]? routes)
+    {
+        CancelPendingWipeMirrors();
         if (routes is null || routes.Length == 0)
         {
             _wipeRoutes = null;   // 回到恒等
@@ -213,12 +228,35 @@ public partial class MainWindow
         }
 
         if (!_compareOverlayActive) return;
-
-        // 先收敛镜像：不相邻重复需要为那一路再开一个会话（一个子窗口只能在一个位置）。
-        // 放在重建几何**之前** —— 镜像会改变槽数，而带表/格表要按最终槽数收敛。
-        SyncWipeMirrors();
-
-        RebuildWipeGeometry();
+        var generation = _wipeMirrorGeneration;
+        var coordinator = _coordinator;
+        using var opening = new CancellationTokenSource();
+        _wipeMirrorCancellation = opening;
+        try
+        {
+            // 同时只能有一次镜像收敛占用尾部 lane；新选择先取消旧打开再等待闸门。
+            await _wipeMirrorGate.WaitAsync(opening.Token);
+            try
+            {
+                if (!IsCurrentWipeMirrorRequest(generation, coordinator)) return;
+                await SyncWipeMirrorsAsync(generation, coordinator, opening.Token);
+                if (!IsCurrentWipeMirrorRequest(generation, coordinator)) return;
+                opening.Token.ThrowIfCancellationRequested();
+                RebuildWipeGeometry();
+                NotifyCompareOverlay();
+            }
+            finally { _wipeMirrorGate.Release(); }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _3FCompare.Core.Diagnostics.AppLog.Warn("Mirror",
+                $"镜像收敛失败：{ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            if (ReferenceEquals(_wipeMirrorCancellation, opening)) _wipeMirrorCancellation = null;
+        }
     }
 
     /// <summary>自测专用入口：与用户走的是<b>同一个</b> <see cref="SetWipeRoutes"/>
@@ -256,6 +294,7 @@ public partial class MainWindow
     /// 两处迟早漂移（表现是"画出来的线与裁出来的块不一致"）。</para></summary>
     internal void SetWipeMosaic(MosaicLayout? layout)
     {
+        CancelPendingWipeMirrors();
         _wipeMosaic = layout;
         if (!_compareOverlayActive) return;
         RebuildWipeGeometry();
@@ -487,6 +526,7 @@ public partial class MainWindow
     /// <para>退出后各路各占自己那格、不再重叠，区域也一并清掉，故不需要任何 Z 序补偿。</para></summary>
     internal void ExitCompareOverlay()
     {
+        CancelPendingWipeMirrors();
         if (!_compareOverlayActive) return;
         _compareOverlayActive = false;
         ClearCompareCrop();
@@ -571,6 +611,22 @@ public partial class MainWindow
     /// <para>故：失败原因存在这里，由 <see cref="NotifyCompareOverlay"/> 每次重算状态栏时
     /// <b>追加</b>上去，直到下一次镜像收敛成功才清空。</para></summary>
     private string? _wipeMirrorWarning;
+    private readonly SemaphoreSlim _wipeMirrorGate = new(1, 1);
+    private CancellationTokenSource? _wipeMirrorCancellation;
+    private long _wipeMirrorGeneration;
+
+    private void CancelPendingWipeMirrors()
+    {
+        _wipeMirrorGeneration++;
+        var pending = _wipeMirrorCancellation;
+        _wipeMirrorCancellation = null;
+        // 由打开任务在 finally 释放 CTS；此处只请求取消，不并发 Dispose 会话。
+        pending?.Cancel();
+    }
+
+    private bool IsCurrentWipeMirrorRequest(long generation, PlaybackCoordinator coordinator)
+        => _compareOverlayActive && generation == _wipeMirrorGeneration &&
+            ReferenceEquals(_coordinator, coordinator) && !coordinator.IsClosed;
 
     /// <summary>把镜像槽收敛到"当前带表真正需要的镜像"（不相邻重复才需要）。
     ///
@@ -588,9 +644,11 @@ public partial class MainWindow
     /// 内存/GPU 开销线性增长，且 <c>docs/43</c> 已定案"崩溃率 ∝ 并发交换链数 N"。
     /// 故镜像<b>只在真的必要时创建</b>（不相邻重复），并在不再需要时立即释放；
     /// 创建失败不阻断其余路（那一处带显示为空，状态栏说明）。</para></summary>
-    private void SyncWipeMirrors()
+    private async Task SyncWipeMirrorsAsync(long generation, PlaybackCoordinator coordinator,
+        CancellationToken cancellationToken)
     {
-        if (!_compareOverlayActive) return;
+        if (!IsCurrentWipeMirrorRequest(generation, coordinator)) return;
+        cancellationToken.ThrowIfCancellationRequested();
 
         // 当前带表需要的镜像：源路 → 需要几处"不相邻的额外呈现"
         var needed = new Dictionary<int, int>();
@@ -649,7 +707,10 @@ public partial class MainWindow
             var got = have.TryGetValue(kv.Key, out var list) ? list.Count : 0;
             for (var i = got; i < want; i++)
             {
-                if (!TryCreateMirror(kv.Key)) { anyFailed = true; break; }
+                var created = await TryCreateMirrorAsync(kv.Key, generation, coordinator, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!IsCurrentWipeMirrorRequest(generation, coordinator)) return;
+                if (!created) { anyFailed = true; break; }
                 changed = true;
             }
         }
@@ -678,15 +739,21 @@ public partial class MainWindow
     /// <para><b>次序（内核有硬要求，写错就永远建不出来）</b>：
     /// 先扩 lane → 取该 lane 的 surface → <c>EnsureHwndAsync</c> 拿真实 HWND → 才建会话。
     /// <b>不能先建会话再绑窗口</b>：内核 <c>FFF3FP_Create</c> 校验输出窗口，传 0 直接
-    /// <c>InvalidArgument</c>（实测日志见 <c>PlaybackCoordinator.CreateMirrorSession</c> 注释），
+    /// <c>InvalidArgument</c>（实测日志见 <c>PlaybackCoordinator.CreateMirrorSessionAsync</c> 注释），
     /// 表现是"镜像永远建不出来 ⇒ 那一处带恒空白"。</para></summary>
-    private bool TryCreateMirror(int sourceIndex)
+    private async Task<bool> TryCreateMirrorAsync(int sourceIndex, long generation,
+        PlaybackCoordinator coordinator, CancellationToken cancellationToken)
     {
+        IPlayerSession? session = null;
+        var transferred = false;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!IsCurrentWipeMirrorRequest(generation, coordinator)) return false;
             var slots = _sync.Slots;
             if (sourceIndex < 0 || sourceIndex >= slots.Count) return false;
-            var path = slots[sourceIndex].Path;
+            var sourceSlot = slots[sourceIndex];
+            var path = sourceSlot.Path;
 
             // ① 先扩 lane 并取到承载窗口
             var mirrorIndex = _sync.Count;
@@ -699,28 +766,56 @@ public partial class MainWindow
                 return false;
             }
 
-            // ② 拿真实 HWND（真实模式下没它就一定被内核拒）
+            bool IsSourceCurrent()
+            {
+                var current = _sync.Slots;
+                return current.Count == mirrorIndex && sourceIndex < current.Count &&
+                    ReferenceEquals(current[sourceIndex], sourceSlot);
+            }
+            using var opening = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            void OnSlotsChanged(object? sender, EventArgs args)
+            {
+                if (IsSourceCurrent()) return;
+                try { opening.Cancel(); }
+                catch (ObjectDisposedException) { /* 已结束打开的并发通知 */ }
+            }
+
             nint hwnd = 0;
-            if (_realMode)
+            _sync.StateChanged += OnSlotsChanged;
+            try
             {
-                hwnd = surface.EnsureHwndAsync().GetAwaiter().GetResult();
-                if (hwnd == nint.Zero)
+                OnSlotsChanged(null, EventArgs.Empty);
+                opening.Token.ThrowIfCancellationRequested();
+                // ② 等真实 HWND，不在 UI 线程同步等待。
+                if (_realMode)
                 {
-                    _3FCompare.Core.Diagnostics.AppLog.Warn("Mirror", "镜像窗口 HWND 未创建，镜像未创建");
-                    return false;
+                    hwnd = await surface.EnsureHwndAsync().WaitAsync(opening.Token);
+                    if (hwnd == nint.Zero)
+                    {
+                        _3FCompare.Core.Diagnostics.AppLog.Warn("Mirror", "镜像窗口 HWND 未创建，镜像未创建");
+                        return false;
+                    }
                 }
+                if (!IsCurrentWipeMirrorRequest(generation, coordinator) || !IsSourceCurrent() ||
+                    !ReferenceEquals(Grid.GetSurface(mirrorIndex), surface)) return false;
+                opening.Token.ThrowIfCancellationRequested();
+                // ③ 真实打开完成后才取得会话；失败由协调器释放。
+                session = await coordinator.CreateMirrorSessionAsync(path, hwnd, opening.Token);
+                opening.Token.ThrowIfCancellationRequested();
             }
+            finally { _sync.StateChanged -= OnSlotsChanged; }
 
-            // ③ 建会话（与该路相同设置；色彩按镜像自己的窗口解析）
-            var session = _coordinator.CreateMirrorSession(path, hwnd);
-            if (session is null) return false;
+            if (session is null || !IsCurrentWipeMirrorRequest(generation, coordinator) ||
+                !IsSourceCurrent() || !ReferenceEquals(Grid.GetSurface(mirrorIndex), surface)) return false;
 
-            // ④ 入槽 + 绑定
-            if (!_sync.AddMirror(session, path, sourceIndex))
-            {
-                session.Dispose();
-                return false;
-            }
+            // ④ 只有仍属于本次布局和源槽的就绪会话才能入槽。
+            if (!_sync.AddMirror(session, path, sourceIndex)) return false;
+            transferred = true;
+            // AddMirror 会同步通知订阅者；通知中也可能关窗或替换槽位。
+            var published = _sync.Slots;
+            if (!IsCurrentWipeMirrorRequest(generation, coordinator) ||
+                mirrorIndex >= published.Count || !ReferenceEquals(published[mirrorIndex].Session, session) ||
+                !ReferenceEquals(Grid.GetSurface(mirrorIndex), surface)) return false;
             surface.AttachSession(session);
             _sync.ResyncMirrorOffsets();
 
@@ -728,13 +823,26 @@ public partial class MainWindow
                 $"已为第 {sourceIndex} 路创建镜像槽 {mirrorIndex}（同一文件、第二个输出窗口 hwnd=0x{hwnd:X}）");
             return true;
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
             _3FCompare.Core.Diagnostics.AppLog.Warn("Mirror",
                 $"为第 {sourceIndex} 路创建镜像失败：{ex.GetType().Name}: {ex.Message}");
-            // ⚠ 这里**不写** StatusInfo：随后必然被 NotifyCompareOverlay 重算覆盖。
-            //   降级原因由调用方（SyncWipeMirrors）记进 _wipeMirrorWarning，在那里追加到状态栏。
+            // 降级原因由调用方记进 _wipeMirrorWarning，随后追加到状态栏。
             return false;
+        }
+        finally
+        {
+            // 打开已经完成后才在这里回收；从不与同一会话的 OpenAsync 并发 Dispose。
+            if (!transferred && session is not null)
+            {
+                try { session.Dispose(); }
+                catch (Exception ex)
+                {
+                    _3FCompare.Core.Diagnostics.AppLog.Warn("Mirror",
+                        $"过期镜像释放失败：{ex.GetType().Name}: {ex.Message}");
+                }
+            }
         }
     }
 
@@ -756,7 +864,10 @@ public partial class MainWindow
             await dlg.ShowDialog(this);
             if (!dlg.Accepted || dlg.Result is null) return;
 
-            SetWipeRoutes(dlg.Result);
+            var update = SetWipeRoutesAsync(dlg.Result);
+            var generation = _wipeMirrorGeneration;
+            await update;
+            if (!_compareOverlayActive || _coordinator.IsClosed || generation != _wipeMirrorGeneration) return;
             StatusInfo.Text = Loc(
                 $"已应用带→路选择（{dlg.Result.Length} 条带）：{DescribeWipeRoutes(dlg.Result)}",
                 $"Band→route mapping applied ({dlg.Result.Length} bands): {DescribeWipeRoutes(dlg.Result)}");

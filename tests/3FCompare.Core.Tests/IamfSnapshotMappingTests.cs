@@ -213,19 +213,34 @@ public class IamfSnapshotMappingTests
             "版本门对账测试宁可判红，不允许跳过。");
     }
 
-    /// <summary>读 <c>PlayerSession::GetSnapshot</c> 里的 <c>output.version != N</c> 严格相等门。
-    /// 限定在函数体内搜，避免命中 RenderTargetInfo / HdrSignalDiagnostics 等别的门。</summary>
+    /// <summary>读两棵内核 GetSnapshot 的实际版本门，支持字面量或命名常量。
+    /// 先定位 GetSnapshot，避免误读其他诊断结构的版本；命名常量必须找到定义。</summary>
     private static uint KernelSnapshotGate()
     {
-        var path = Path.Combine(RepositoryRoot(),
-            @"third_party\fff_project\FFF.Native\3FP\Core\PlayerSession.cpp");
-        var text = File.ReadAllText(path);
-        var m = Regex.Match(text,
-            @"PlayerSession::GetSnapshot[\s\S]{0,300}?output\.version\s*!=\s*(\d+)");
-        if (!m.Success)
-            throw new InvalidOperationException(
-                $"未能在 {path} 中定位 GetSnapshot 的 version 门 ⇒ 本测试无法证明任何事");
-        return uint.Parse(m.Groups[1].Value);
+        var versions = new List<uint>();
+        foreach (var relative in new[] {
+            @"third_party\fff_project\FFF.Native\3FP\Core\PlayerSession.cpp",
+            @"3fp\kernel\FFF.Native\3FP\Core\PlayerSession.cpp" })
+        {
+            var path = Path.Combine(RepositoryRoot(), relative);
+            var text = File.ReadAllText(path);
+            var gate = Regex.Match(text,
+                @"PlayerSession::GetSnapshot[\s\S]{0,300}?output\.version\s*!=\s*(\d+|[A-Za-z_]\w*)");
+            if (!gate.Success)
+                throw new InvalidOperationException($"未能在 {path} 中定位 GetSnapshot 的 version 门");
+            var value = gate.Groups[1].Value;
+            if (!uint.TryParse(value, out var version))
+            {
+                var definition = Regex.Match(text,
+                    @"constexpr\s+std::uint32_t\s+" + Regex.Escape(value) + @"\s*=\s*(\d+)\s*;");
+                if (!definition.Success)
+                    throw new InvalidOperationException($"未能在 {path} 中定位版本常量 {value} 的定义");
+                version = uint.Parse(definition.Groups[1].Value);
+            }
+            versions.Add(version);
+        }
+        Assert.Equal(versions[0], versions[1]);
+        return versions[0];
     }
 
     /// <summary>读 <c>PlayerApi.cpp</c> 的 <c>constexpr std::uint32_t PlayerApiVersion = N;</c>。</summary>

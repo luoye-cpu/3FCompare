@@ -38,6 +38,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -235,7 +236,8 @@ std::uint32_t ResolveBandWidth(FFF3FPHandle player) {
     return 0;
 }
 
-bool Identical(const Band& a, const Band& b) {    return a.ok && b.ok && a.raw.size() == b.raw.size() &&
+bool Identical(const Band& a, const Band& b) {
+    return a.ok && b.ok && a.raw.size() == b.raw.size() &&
         std::memcmp(a.raw.data(), b.raw.data(), a.raw.size() * sizeof(float)) == 0;
 }
 
@@ -257,6 +259,127 @@ void CompareBands(const char* label, const Band& a, const Band& b) {
         sampleMax = (std::max)(sampleMax, std::fabs(static_cast<double>(a.raw[i]) - b.raw[i]));
     printf("  %s: 格均值最大差=%.4f  样本最大差=%.4f  → %s\n", label, meanMax, sampleMax,
         sampleMax > 0.0 ? "不同" : "逐字节相同");
+}
+
+struct StableFrameSample {
+    Band band;
+    FFF3FPSnapshot snapshot{};
+    bool valid = false;
+};
+
+bool ReadSnapshot(FFF3FPHandle player, FFF3FPSnapshot* snapshot) {
+    if (snapshot == nullptr) return false;
+    *snapshot = {};
+    snapshot->size = sizeof(*snapshot);
+    snapshot->version = kStatusesVersion;
+    return FFF3FP_GetSnapshot(player, snapshot) == FFFResult::Success;
+}
+
+bool HasFrameIdentity(const FFF3FPSnapshot& snapshot) {
+    return snapshot.framePts != (std::numeric_limits<std::int64_t>::min)() &&
+        snapshot.frameTimeBaseNumerator > 0 && snapshot.frameTimeBaseDenominator > 0;
+}
+
+// PTS + time base identify the source frame across separate seek/play arms.
+// frameIndex is only a per-seek landing check; it is not the cross-arm identity.
+bool SameSourceFrame(const FFF3FPSnapshot& a, const FFF3FPSnapshot& b) {
+    return a.framePts == b.framePts &&
+        a.frameTimeBaseNumerator == b.frameTimeBaseNumerator &&
+        a.frameTimeBaseDenominator == b.frameTimeBaseDenominator;
+}
+
+bool SameDecodedFrame(const FFF3FPSnapshot& a, const FFF3FPSnapshot& b) {
+    return a.frameIndex == b.frameIndex && SameSourceFrame(a, b);
+}
+
+StableFrameSample SampleAtFrame(FFF3FPHandle player, const std::int64_t targetFrame,
+    const std::uint32_t y, const std::uint32_t height, const std::uint32_t width,
+    const char* label) {
+    StableFrameSample result;
+    (void)FFF3FP_Pause(player);
+    Pump(150);
+    const auto seek = FFF3FP_SeekFrame(player, targetFrame);
+    if (seek != FFFResult::Success) {
+        printf("  [%s frame] SeekFrame(%lld) 失败: %d\n", label,
+            static_cast<long long>(targetFrame), static_cast<int>(seek));
+        return result;
+    }
+
+    // SeekFrame can finish while paused. Prefer that exact decoded frame; if it
+    // has not reached the target yet, play only until the requested ordinal is
+    // observed, then pause immediately. Never compare a free-running frame.
+    Pump(350);
+    FFF3FPSnapshot snapshot{};
+    if (!ReadSnapshot(player, &snapshot)) return result;
+    bool landed = snapshot.frameIndex == targetFrame && HasFrameIdentity(snapshot);
+    if (!landed && snapshot.frameIndex < targetFrame) {
+        if (FFF3FP_Play(player) != FFFResult::Success) return result;
+        for (int waited = 0; waited < 5000; waited += 4) {
+            Pump(4);
+            if (!ReadSnapshot(player, &snapshot)) break;
+            if (snapshot.frameIndex == targetFrame && HasFrameIdentity(snapshot)) {
+                landed = true;
+                break;
+            }
+            if (snapshot.frameIndex > targetFrame) break;
+        }
+    }
+    (void)FFF3FP_Pause(player);
+    Pump(450);
+    FFF3FPSnapshot settled{};
+    const bool settledOnTarget = ReadSnapshot(player, &settled) &&
+        settled.frameIndex == targetFrame && HasFrameIdentity(settled) &&
+        (!landed || SameDecodedFrame(snapshot, settled));
+    if (!landed && settledOnTarget) {
+        // A seek may have completed during the settle interval while paused.
+        landed = true;
+    }
+    if (!landed || !settledOnTarget) {
+        printf("  [%s frame] 不可比: requested=%lld index=%lld pts=%lld tb=%d/%d landed=%u settled=%u\n",
+            label, static_cast<long long>(targetFrame), static_cast<long long>(settled.frameIndex),
+            static_cast<long long>(settled.framePts), settled.frameTimeBaseNumerator,
+            settled.frameTimeBaseDenominator, landed ? 1u : 0u, settledOnTarget ? 1u : 0u);
+        return result;
+    }
+
+    const Band first = ReadBand(player, y, height, width);
+    Pump(300);
+    FFF3FPSnapshot between{};
+    const bool sameAfterFirst = ReadSnapshot(player, &between) &&
+        SameDecodedFrame(settled, between);
+    const Band second = ReadBand(player, y, height, width);
+    Pump(50);
+    FFF3FPSnapshot after{};
+    const bool sameAfterSecond = ReadSnapshot(player, &after) &&
+        SameDecodedFrame(settled, after);
+    const bool stable = sameAfterFirst && sameAfterSecond && Identical(first, second);
+    printf("  [%s frame] requested=%lld index=%lld pts=%lld tb=%d/%d pixelsStable=%u\n",
+        label, static_cast<long long>(targetFrame), static_cast<long long>(settled.frameIndex),
+        static_cast<long long>(settled.framePts), settled.frameTimeBaseNumerator,
+        settled.frameTimeBaseDenominator, stable ? 1u : 0u);
+    if (!stable) return result;
+    result.band = first;
+    result.snapshot = settled;
+    result.valid = true;
+    return result;
+}
+
+void CompareFrameSamples(const char* label, const StableFrameSample& a,
+    const StableFrameSample& b) {
+    if (!a.valid || !b.valid) {
+        printf("  %s: 不可比（未通过同帧/稳定性门禁）\n", label);
+        return;
+    }
+    if (!SameSourceFrame(a.snapshot, b.snapshot)) {
+        printf("  %s: 不可比（PTS/时间基不同 A=index %lld pts=%lld tb=%d/%d; B=index %lld pts=%lld tb=%d/%d）\n",
+            label, static_cast<long long>(a.snapshot.frameIndex),
+            static_cast<long long>(a.snapshot.framePts), a.snapshot.frameTimeBaseNumerator,
+            a.snapshot.frameTimeBaseDenominator, static_cast<long long>(b.snapshot.frameIndex),
+            static_cast<long long>(b.snapshot.framePts), b.snapshot.frameTimeBaseNumerator,
+            b.snapshot.frameTimeBaseDenominator);
+        return;
+    }
+    CompareBands(label, a.band, b.band);
 }
 
 struct KernelDiag {
@@ -594,23 +717,15 @@ int wmain(const int argc, wchar_t** argv) {
 
     // ── 臂 A：泵未启动（基线）────────────────────────────────────────────
     printf("\n== 臂 A：泵未启动 ==\n");
-    FFF3FP_SeekFrame(player, frameIndex);
-    FFF3FP_Play(player);
-    Pump(1800);
-    FFF3FP_Pause(player);
-    Pump(700);
-    const auto a1 = ReadBand(player, targetY, stripHeight, bandWidth);
-    Pump(400);
-    const auto a2 = ReadBand(player, targetY, stripHeight, bandWidth);
-    PrintBand("A", a1);
+    const auto aSample = SampleAtFrame(player, frameIndex, targetY, stripHeight, bandWidth, "A");
+    PrintBand("A", aSample.band);
     PrintStatus(&injection, "A");
     const auto diagA = ReadDiag(player);
     printf("  内核诊断: applied=%llu refused=%llu swapHdr=%u\n",
         static_cast<unsigned long long>(diagA.applied),
         static_cast<unsigned long long>(diagA.refused), diagA.swapHdr);
-    DumpBand(dumpDir, L"arm_a.f32", a1);
-    const bool floorA = Identical(a1, a2);
-    printf("  噪声地板 A: %s\n", floorA ? "两遍逐字节相同" : "两遍不同（地板不成立!）");
+    DumpBand(dumpDir, L"arm_a.f32", aSample.band);
+    printf("  噪声地板 A: %s\n", aSample.valid ? "同一 PTS 两遍逐字节相同" : "未通过（地板不成立!）");
 
     // ── 臂 B：泵开 ────────────────────────────────────────────────────────
     printf("\n== 臂 B：泵开（模块自己取侧数据/烘表/投表）==\n");
@@ -622,15 +737,9 @@ int wmain(const int argc, wchar_t** argv) {
     Pump(3000);
     FFF3FP_Pause(player);
     Pump(900);
-    const auto b1 = ReadBand(player, targetY, stripHeight, bandWidth);
-    Pump(400);
-    const auto b2 = ReadBand(player, targetY, stripHeight, bandWidth);
-    {
-        const auto fullHeight = static_cast<std::uint32_t>(client.bottom - client.top);
-        const Band full = ReadBand(player, 0, fullHeight, bandWidth);
-        DumpBand(dumpDir, L"p5_arm_b_full.f32", full);
-    }
-    PrintBand("B", b1);
+    // 预热后的连续播放画面不是对照样本。所有最终比较都重新落在目标 frame/PTS。
+    const auto bSample = SampleAtFrame(player, frameIndex, targetY, stripHeight, bandWidth, "B");
+    PrintBand("B", bSample.band);
     PrintStatus(&injection, "B");
     const auto diagB = ReadDiag(player);
     printf("  内核诊断: applied=%llu (+%llu) refused=%llu (+%llu) swapHdr=%u\n",
@@ -638,25 +747,8 @@ int wmain(const int argc, wchar_t** argv) {
         static_cast<unsigned long long>(diagB.applied - diagA.applied),
         static_cast<unsigned long long>(diagB.refused),
         static_cast<unsigned long long>(diagB.refused - diagA.refused), diagB.swapHdr);
-    DumpBand(dumpDir, L"arm_b.f32", b1);
-    const bool floorB = Identical(b1, b2);
-    printf("  噪声地板 B: %s\n", floorB ? "两遍逐字节相同" : "两遍不同（地板不成立!）");
-
-    // 回到与 A/C 相同的停帧再取一次：上面的 B 是连续播放后的画面，和 A 的
-    // seek 停帧不是同一内容，不能用来判断颜色/亮度是否一致。
-    FFF3FP_SeekFrame(player, frameIndex);
-    FFF3FP_Play(player);
-    Pump(1200);
-    FFF3FP_Pause(player);
-    Pump(600);
-    const auto bAtFrame = ReadBand(player, targetY, stripHeight, bandWidth);
-    PrintBand("B@frame", bAtFrame);
-    {
-        const auto fullHeight = static_cast<std::uint32_t>(client.bottom - client.top);
-        const Band full = ReadBand(player, 0, fullHeight, bandWidth);
-        DumpBand(dumpDir, L"p5_arm_b_same_frame.f32", full);
-    }
-    DumpBand(dumpDir, L"arm_b_same_frame.f32", bAtFrame);
+    DumpBand(dumpDir, L"arm_b.f32", bSample.band);
+    printf("  噪声地板 B: %s\n", bSample.valid ? "同一 PTS 两遍逐字节相同" : "未通过（地板不成立!）");
 
     // ── 臂 C：停泵 + 撤表 + 关合成请求（可逆性）───────────────────────────
     printf("\n== 臂 C：停泵、撤表、关合成请求（可逆性）==\n");
@@ -674,13 +766,8 @@ int wmain(const int argc, wchar_t** argv) {
     // 条目时取第一条"。只投 enabled=0 而不动轨道位置，环里那条 enabled=1 会在
     // 回跳后重新被选中（本轮实测过：不 seek 时 D 臂的 refused 仍在涨）。seek 走
     // ClearVideoQueue → FlushAuxiliaryLayer 把环清空，状态才是真正的"无请求"。
-    FFF3FP_SeekFrame(player, frameIndex);
-    FFF3FP_Play(player);
-    Pump(1000);
-    FFF3FP_Pause(player);
-    Pump(600);
-    const auto c1 = ReadBand(player, targetY, stripHeight, bandWidth);
-    PrintBand("C", c1);
+    const auto cSample = SampleAtFrame(player, frameIndex, targetY, stripHeight, bandWidth, "C");
+    PrintBand("C", cSample.band);
     PrintStatus(&injection, "C");
     const auto diagC = ReadDiag(player);
     printf("  内核诊断: applied=%llu (+%llu) refused=%llu (+%llu)\n",
@@ -688,7 +775,7 @@ int wmain(const int argc, wchar_t** argv) {
         static_cast<unsigned long long>(diagC.applied - diagB.applied),
         static_cast<unsigned long long>(diagC.refused),
         static_cast<unsigned long long>(diagC.refused - diagB.refused));
-    DumpBand(dumpDir, L"arm_c.f32", c1);
+    DumpBand(dumpDir, L"arm_c.f32", cSample.band);
 
     // ── 单帧烘焙开销 + 载荷捕获（与泵同一调用、同一份侧数据）─────────────
     printf("\n== 烘焙开销（analyzeFrame 单帧）==\n");
@@ -780,7 +867,8 @@ int wmain(const int argc, wchar_t** argv) {
             packet.size = sizeof(packet);
             packet.version = 1;
             packet.kind = kKindColourTransform;
-            packet.kindVersion = 1;
+            packet.kindVersion = reinterpret_cast<const FFF3FPColorTransformPayload*>(
+                payload.data())->version;
             packet.frameIndex = 0;
             packet.payloadSize = payloadSize;
             packet.payload = payload.data();
@@ -810,7 +898,7 @@ int wmain(const int argc, wchar_t** argv) {
     // 目的只有一个：把"泵投的表"和"任何人投这份表"分开。若 D 与 B 像素完全不同，
     // 说明 B 的差异不能由这份载荷解释，前面所有归因都要作废。
     printf("\n== 臂 D：同一份载荷由探针直接投表（绕过泵）==\n");
-    Band d1;
+    StableFrameSample dSample;
     // 合成 LUT：只在模块没烘出表、且显式 --synthetic-lut 时构造，
     // 用一张已知非恒等表验证 D3D12 的 planes[4] -> t4 消费通路是否落像素。
     if (syntheticLut) {
@@ -846,7 +934,8 @@ int wmain(const int argc, wchar_t** argv) {
         packet.size = sizeof(packet);
         packet.version = 1;
         packet.kind = kKindColourTransform;
-        packet.kindVersion = 1;
+        packet.kindVersion = reinterpret_cast<const FFF3FPColorTransformPayload*>(
+            payload.data())->version;
         packet.frameIndex = 0;
         packet.payloadSize = payloadSize;
         packet.payload = payload.data();
@@ -866,15 +955,15 @@ int wmain(const int argc, wchar_t** argv) {
             printf("  (--d-play) 投表后已重新播放并暂停在帧 %lld\n", static_cast<long long>(frameIndex));
         }
         Pump(900);
-        d1 = ReadBand(player, targetY, stripHeight, bandWidth);
-        PrintBand("D", d1);
+        dSample = SampleAtFrame(player, frameIndex, targetY, stripHeight, bandWidth, "D");
+        PrintBand("D", dSample.band);
         const auto diagD = ReadDiag(player);
         printf("  内核诊断: applied=%llu (+%llu) refused=%llu (+%llu)\n",
             static_cast<unsigned long long>(diagD.applied),
             static_cast<unsigned long long>(diagD.applied - diagB.applied),
             static_cast<unsigned long long>(diagD.refused),
             static_cast<unsigned long long>(diagD.refused - diagB.refused));
-        DumpBand(dumpDir, L"arm_d.f32", d1);
+        DumpBand(dumpDir, L"arm_d.f32", dSample.band);
         FFF3FP_ClearDynamicMetadata(player, kKindColourTransform);
         FFF3FP_Redraw(player);
     }
@@ -890,12 +979,12 @@ int wmain(const int argc, wchar_t** argv) {
            static_cast<unsigned long long>(renderDiagEnd.nativeVideoDraws));
 
     printf("\n== 像素对照 ==\n");
-    CompareBands("A vs B（泵开是否改变画面）", a1, b1);
-    CompareBands("A vs C（撤表后是否回到基线）", a1, c1);
-    CompareBands("B vs C（差值的可逆性）", b1, c1);
-    if (d1.ok) {
-        CompareBands("A vs D（同一份载荷是否改变画面）", a1, d1);
-        CompareBands("B vs D（泵投的表 == 探针投的表？）", b1, d1);
+    CompareFrameSamples("A vs B（泵开是否改变画面）", aSample, bSample);
+    CompareFrameSamples("A vs C（撤表后是否回到基线）", aSample, cSample);
+    CompareFrameSamples("B vs C（差值的可逆性）", bSample, cSample);
+    if (dSample.valid) {
+        CompareFrameSamples("A vs D（同一份载荷是否改变画面）", aSample, dSample);
+        CompareFrameSamples("B vs D（泵投的表 == 探针投的表？）", bSample, dSample);
     }
 
     if (!runPerf) {

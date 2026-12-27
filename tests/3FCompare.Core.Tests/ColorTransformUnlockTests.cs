@@ -68,7 +68,7 @@ public class ColorTransformUnlockTests
         using var dir = new TempDir("ct_unlock_absent");
         // 本方法不接受目录覆盖（票据落点由模块自己定），这里只能验证"够不到"这一支：
         // 测试进程目录下没有模块 ⇒ 答 Unreachable 而不是抛。
-        var outcome = ColorTransformModule.TryAuthenticate("12345678", out var detail);
+        var outcome = ColorTransformModule.TryAuthenticate("AAAAAAAAAAAAAAAAAAAAAA", out var detail);
         Assert.Equal(ColorTransformModule.UnlockOutcome.Unreachable, outcome);
         Assert.False(string.IsNullOrWhiteSpace(detail));
     }
@@ -86,9 +86,13 @@ public class ColorTransformUnlockTests
         }
 
         var presence = ColorTransformModule.Probe(out var reason, dir);
-        // 测试进程的宿主目录里没有票据 ⇒ 期望"锁着"。这条是"有 DLL ⇒ 走提示路径"的判据：
-        // 若哪天有人在缺席时也去提示，这条会先红（它证明缺席与锁着是两格）。
-        Assert.Equal(ColorTransformModule.ColorTransformPresence.PresentLocked, presence);
+        // 测试进程的宿主目录里可能没有票据（⇒ 锁着），也可能已经有本机 V2 票据
+        // （⇒ 已解锁）；两格都属于"模块存在且可读"，不能把 Ready 误判成失败。
+        Assert.Contains(presence, new[]
+        {
+            ColorTransformModule.ColorTransformPresence.PresentLocked,
+            ColorTransformModule.ColorTransformPresence.Ready,
+        });
         Assert.False(string.IsNullOrWhiteSpace(reason));
     }
 
@@ -196,6 +200,48 @@ public class ColorTransformUnlockTests
             Assert.False(module.SetDisplayTargetNits(float.NaN));
             Assert.False(module.SetDisplayTargetNits(-10f));
         }
+    }
+
+    /// <summary>真模块的 V2 姿态可读：无 TBS 的机器应为 VaultOnly，有 TBS 时为 Strong。</summary>
+    [Fact]
+    public void 真模块的V2姿态可读且是Strong或VaultOnly()
+    {
+        if (!RealModuleArmEnabled)
+        {
+            Console.WriteLine("[SKIP] 真模块臂：未设 FFF_CT_REAL_MODULE=1 ⇒ 本臂未执行（装载会污染同进程的 Probe 用例）");
+            return;
+        }
+        var dir = RealModuleDirectory;
+        if (dir is null)
+        {
+            Console.WriteLine($"[SKIP] 真模块臂：{RealModulePath} 不在盘上 ⇒ 本臂未执行");
+            return;
+        }
+
+        Assert.True(ColorTransformModule.TryGetV2Posture(out var posture, dir));
+        Assert.True(posture is ColorTransformAbi.PostureStrong or ColorTransformAbi.PostureVaultOnly,
+            $"V2 姿态返回 {posture}，既不是 Strong(2) 也不是 VaultOnly(4)");
+    }
+
+    /// <summary>V2 模块不接受 V1 的 8 位 TOTP：宿主把旧码送进去必须得到 Refused，而不是 Accepted。</summary>
+    [Fact]
+    public void 真模块拒绝V1八位码()
+    {
+        if (!RealModuleArmEnabled)
+        {
+            Console.WriteLine("[SKIP] 真模块臂：未设 FFF_CT_REAL_MODULE=1 ⇒ 本臂未执行（装载会污染同进程的 Probe 用例）");
+            return;
+        }
+        var dir = RealModuleDirectory;
+        if (dir is null)
+        {
+            Console.WriteLine($"[SKIP] 真模块臂：{RealModulePath} 不在盘上 ⇒ 本臂未执行");
+            return;
+        }
+
+        var outcome = ColorTransformModule.TryAuthenticate("12345678", out var detail, dir);
+        Assert.Equal(ColorTransformModule.UnlockOutcome.Refused, outcome);
+        Assert.False(string.IsNullOrWhiteSpace(detail));
     }
 
     [Fact]

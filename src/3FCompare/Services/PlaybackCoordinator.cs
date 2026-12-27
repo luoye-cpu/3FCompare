@@ -14,27 +14,10 @@ using _3FCompare.Core.Sync;
 
 namespace _3FCompare.Services;
 
-/// <summary>多路打开编排器（WinForms MainForm.OpenFiles / OpenSlotAsync /
-/// WaitForOpenCompletionAsync / TrySettle / HandleEngineEvent 的移植）。
-///
-/// 关键时序（真实模式）：FFF3FP_Open 仅把 DoOpen 入队即返回 Success，OpenAsync 完成
-/// 时后端仍是 Opening，此阶段 Play() 得 InvalidState；必须轮询快照至
-/// Ready/Playing/Paused（≤15s）再由 TrySettle 统一启动播放（首帧渲染契约）。</summary>
+/// <summary>多路打开编排器：OpenAsync 成功完成代表会话已就绪，
+/// 再由 TrySettle 统一启动播放；关窗或移除槽位会取消对应的打开等待。</summary>
 public sealed class PlaybackCoordinator
 {
-    // ---- 打开等待的时间参数（F1）----
-    // deadline 是"总预算"的唯一基准：事件等待只占开头 OpenEventWindow 一小段，
-    // 其余时间留给兜底轮询。旧实现让事件等待吃掉整整 15s，返回时 deadline 早已过期，
-    // 轮询循环一次都不执行 ⇒ 后端其实 2s 就 Ready 也会被误判超时（注释承诺的兜底形同虚设）。
-
-    /// <summary>等待后端就绪的总预算（与原 15s 语义一致）。</summary>
-    private static readonly TimeSpan OpenTotalBudget = TimeSpan.FromSeconds(15);
-
-    /// <summary>OpenCompleted 事件的专属等待窗口；超时即让位给轮询（不占用总预算）。</summary>
-    private static readonly TimeSpan OpenEventWindow = TimeSpan.FromSeconds(3);
-
-    /// <summary>兜底轮询间隔（事件丢失时靠它把"早就绪但无事件"的路救回来）。</summary>
-    private static readonly TimeSpan OpenPollInterval = TimeSpan.FromMilliseconds(100);
 
     private readonly IPlayerEngine _engine;
     private readonly SyncController _sync;
@@ -551,7 +534,7 @@ public sealed class PlaybackCoordinator
     /// <summary>设置并立即应用到所有现有会话；新会话由 <see cref="ApplyAudioDelay"/> 补放。
     ///
     /// <para>状态不合法（Opening）时内核返回 InvalidArgument，这里只记 Debug 不抛：
-    /// 该路随后会在 <see cref="WaitForOpenCompletionAsync"/> 就绪后由
+    /// 该路随后会在 <see cref="IPlayerSession.OpenAsync"/> 完成后由
     /// <see cref="ApplyAudioDelay"/> 重新下发。</para></summary>
     public void SetAudioDelay(long delay100ns)
     {
@@ -649,14 +632,19 @@ public sealed class PlaybackCoordinator
     /// （实测日志：`镜像会话创建/打开失败：EngineException: FFF3FP_Create 失败: InvalidArgument`，
     /// 表现为镜像永远建不出来 ⇒ 那一处带恒空白）。
     /// 本方法第一版就是传 0、指望"稍后 AttachSession 再绑窗口"—— 内核不接受这个次序。</para></summary>
-    public IPlayerSession? CreateMirrorSession(string path, nint hwnd)
+    public async Task<IPlayerSession?> CreateMirrorSessionAsync(string path, nint hwnd,
+        CancellationToken cancellationToken = default)
     {
+        using var opening = CancellationTokenSource.CreateLinkedTokenSource(CancelToken, cancellationToken);
+        IPlayerSession? session = null;
+        var transferred = false;
         try
         {
             if (_closed) return null;
             if (_realMode && hwnd == nint.Zero) return null;   // 真实模式无窗口必被内核拒，早退更省事
+            opening.Token.ThrowIfCancellationRequested();
 
-            var session = _engine.CreateSession(new EngineSessionOptions
+            session = _engine.CreateSession(new EngineSessionOptions
             {
                 OutputWindow = hwnd,
                 HardwareDecode = _settings.HardwareDecode,
@@ -671,18 +659,33 @@ public sealed class PlaybackCoordinator
                 // RTX VSR：会话级，改动后新开的会话生效（与 TearingPresent 同一约定）。
                 RtxVideoSuperResolution = _settings.RtxVideoSuperResolution,
             });
-            // IPlayerSession 的打开是异步的（OpenAsync）：镜像不参与"批次结清"，
-            // 故这里同步等它完成 —— 打开失败要立刻知道（返回 null 让调用方降级），
-            // 而不是留一个永远没画面的会话占着解码器与交换链（那还会推高 N）。
-            session.OpenAsync(path).GetAwaiter().GetResult();
-            // 镜像同样要补延迟；OpenAsync 返回时可能仍是 Opening，故走"就绪后补放"。
-            _ = ApplyAudioDelayWhenReadyAsync(session);
+            // 只在真实打开完成后移交归属；等待期间不能阻塞 UI 消息循环。
+            await session.OpenAsync(path, opening.Token);
+            opening.Token.ThrowIfCancellationRequested();
+            if (_closed) return null;
+            ApplyAudioDelay(session);
+            transferred = true;
             return session;
+        }
+        catch (OperationCanceledException) when (opening.IsCancellationRequested)
+        {
+            return null;
         }
         catch (Exception ex)
         {
             AppLog.Warn("Mirror", $"镜像会话创建/打开失败（{path}）：{ex.GetType().Name}: {ex.Message}");
             return null;
+        }
+        finally
+        {
+            if (!transferred && session is not null)
+            {
+                try { session.Dispose(); }
+                catch (Exception ex)
+                {
+                    AppLog.Warn("Mirror", $"打开失败后的镜像释放失败：{ex.GetType().Name}: {ex.Message}");
+                }
+            }
         }
     }
 
@@ -827,159 +830,80 @@ public sealed class PlaybackCoordinator
 
     private async Task OpenSlotAsync(SyncController.SyncSlot slot, PlayerSurface surface, string path, OpenBatch batch)
     {
+        using var opening = CancellationTokenSource.CreateLinkedTokenSource(CancelToken);
+        bool IsCurrentSlot() => !_closed && _sync.Slots.Any(s => ReferenceEquals(s, slot));
+        void OnSlotsChanged(object? sender, EventArgs args)
+        {
+            // SyncController 在锁外通知。只取消等待，不在此回调中 Dispose 会话。
+            if (IsCurrentSlot()) return;
+            try { opening.Cancel(); }
+            catch (ObjectDisposedException) { /* 已退出打开等待的并发通知 */ }
+        }
+        void OnEngineEvent(object? sender, EngineEvent evt)
+        {
+            if (!IsCurrentSlot()) return;
+            try
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    // 排队期间槽位也可能被替换，不能把旧会话的状态写入复用的 surface。
+                    if (IsCurrentSlot()) HandleEngineEvent(slot, surface, evt);
+                });
+            }
+            catch { /* 窗口已关闭 */ }
+        }
+
+        var keepEvents = false;
+        _sync.StateChanged += OnSlotsChanged;
+        slot.Session.EngineEvent += OnEngineEvent;
         try
         {
-            // 引擎事件（原生工作线程）→ UI 线程
-            slot.Session.EngineEvent += (_, evt) =>
+            OnSlotsChanged(null, EventArgs.Empty);
+            opening.Token.ThrowIfCancellationRequested();
+            // OpenAsync 自身负责 OpenCompleted/失败/超时；完成后再次订阅事件会错过通知。
+            await slot.Session.OpenAsync(path, opening.Token);
+            opening.Token.ThrowIfCancellationRequested();
+            if (!IsCurrentSlot())
             {
-                if (_closed) return;
-                try { Dispatcher.UIThread.Post(() => HandleEngineEvent(slot, surface, evt)); }
-                catch { /* 窗口已关闭 */ }
-            };
-
-            await slot.Session.OpenAsync(path);
-            if (!_closed)
-            {
-                surface.FileName = Path.GetFileName(path);
-                if (_realMode)
-                    await WaitForOpenCompletionAsync(slot, surface);
-                // 会话就绪后补放当前蓝牙延迟：SetAudioDelay 在 Opening/Idle 会被内核拒绝，
-                // 必须等 Ready 才能生效（与音量不同，它会触发一次 re-seek）。
-                ApplyAudioDelay(slot.Session);
-                // 每次 await 之后都要复查关闭信号（F3）：等待期间窗口可能已经关闭，
-                // 此时不应再 Play，也不能让配额悬挂着。
-                if (_closed) { DiscardBatch(batch); return; }
-                // 播放中拖入新视频：同步到主时间轴当前位置
-                if (!slot.Failed && _sync.Count > 1)
-                {
-                    var masterPos = _sync.GetMasterPosition100ns();
-                    if (masterPos > 0)
-                        slot.Session.Seek(masterPos + slot.Offset100ns);
-                }
-                TrySettle(batch);
+                if (_closed) DiscardBatch(batch); else TrySettle(batch);
+                return;
             }
-            else
+            surface.FileName = Path.GetFileName(path);
+            if (_realMode)
+                _3FCompare.Diagnostics.ComponentLog.Log(
+                    _3FCompare.Diagnostics.Comp.Engine, "RouteReady", surface.Index,
+                    "src=openAsync");
+            ApplyAudioDelay(slot.Session);
+            // 播放中拖入新视频：同步到主时间轴当前位置
+            if (!slot.Failed && _sync.Count > 1)
             {
-                DiscardBatch(batch);
+                var masterPos = _sync.GetMasterPosition100ns();
+                if (masterPos > 0)
+                    slot.Session.Seek(masterPos + slot.Offset100ns);
             }
+            keepEvents = true;
+            TrySettle(batch);
+        }
+        catch (Exception) when (opening.IsCancellationRequested || !IsCurrentSlot())
+        {
+            // 关窗、换片或移除路：只归还本路配额，避免污染新路的 surface。
+            if (_closed) DiscardBatch(batch); else TrySettle(batch);
         }
         catch (Exception ex)
         {
-            // 旧实现这里只改状态不打日志，排查时全靠猜（F4）
-            if (!_closed)
-                AppLog.Warn("Coordinator", $"[{Path.GetFileName(path)}] 打开失败: {ex.GetType().Name}: {ex.Message}");
+            AppLog.Warn("Coordinator", $"[{Path.GetFileName(path)}] 打开失败: {ex.GetType().Name}: {ex.Message}");
             slot.Failed = true;
             slot.Error = ex.Message;
-            if (!_closed)
-            {
-                surface.IsFailed = true;
-                surface.ErrorText = ex.Message;
-                TrySettle(batch); // 失败路也计入完成，避免卡住
-            }
-            else
-            {
-                DiscardBatch(batch);
-            }
-        }
-        StateChanged?.Invoke(this, EventArgs.Empty);
-    }
-
-    /// <summary>镜像会话的就绪后补延迟。镜像不参与 <see cref="TrySettle"/> 批次，
-    /// 没有现成的"等待 Ready"路径；这里用 100ms 轮询补一次，最多 5s。
-    /// 失败/超时都只是"镜像没拿到补偿"，不影响镜像画面。</summary>
-    private async Task ApplyAudioDelayWhenReadyAsync(IPlayerSession session)
-    {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        while (!_closed && DateTime.UtcNow < deadline)
-        {
-            try
-            {
-                if (IsReadyState(session.ReadSnapshot().State))
-                {
-                    ApplyAudioDelay(session);
-                    return;
-                }
-            }
-            catch { /* 会话可能已被并发释放；下一拍再试或超时退出 */ }
-
-            try { await Task.Delay(100, CancelToken); }
-            catch { return; }
-        }
-    }
-
-    /// <summary>真实模式等待 3FP 后端真正就绪；失败/超时(15s)也视为完成（标记失败）。</summary>
-    private async Task WaitForOpenCompletionAsync(SyncController.SyncSlot slot, PlayerSurface surface)
-    {
-        // 就绪通知改事件驱动（08 计划 §4.2）：内核 OpenCompleted 到达即提前结束等待。
-        // deadline 是整个等待的"唯一时间基准"，事件窗口只占开头一段 —— 见文件头的 F1 说明。
-        var readyTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnEngineEvent(object? _, EngineEvent evt)
-        {
-            if (evt.Type == EngineEventType.OpenCompleted) readyTcs.TrySetResult(true);
-        }
-        slot.Session.EngineEvent += OnEngineEvent;
-
-        var token = CancelToken;
-        var deadline = DateTime.UtcNow + OpenTotalBudget;
-        try
-        {
-            var eventWindow = Task.Delay(OpenEventWindow, token);
-            // WhenAny 不会把内部任务的异常/取消抛出来，所以取消要下面自己判一次。
-            await Task.WhenAny(readyTcs.Task, eventWindow);
-            if (token.IsCancellationRequested) return;
+            surface.IsFailed = true;
+            surface.ErrorText = ex.Message;
+            TrySettle(batch); // 失败路也计入完成，避免卡住
         }
         finally
         {
-            slot.Session.EngineEvent -= OnEngineEvent;
+            _sync.StateChanged -= OnSlotsChanged;
+            if (!keepEvents) slot.Session.EngineEvent -= OnEngineEvent;
         }
-
-        // 兜底/确认轮询：事件先行时下一轮几乎立即命中 Ready；
-        // 事件丢失时按剩余预算继续轮询 —— 后端 2s 就 Ready 的情况能被救回（F1）。
-        try
-        {
-            while (DateTime.UtcNow < deadline && !_closed && !token.IsCancellationRequested)
-            {
-                try
-                {
-                    var snap = slot.Session.ReadSnapshot();
-                    if (IsReadyState(snap.State))
-                    {
-                        // 组件日志：单路就绪（真实模式下唯一的逐路就绪观测点）。
-                        // 与 SessionOpen/RouteCountChanged 一起可还原"哪一路何时可用"。
-                        _3FCompare.Diagnostics.ComponentLog.Log(
-                            _3FCompare.Diagnostics.Comp.Engine, "RouteReady", surface.Index,
-                            $"state={snap.State}");
-                        return;
-                    }
-                    if (snap.State == PlayerState.Failed)
-                    {
-                        slot.Failed = true;
-                        slot.Error = "内核打开失败";
-                        surface.IsFailed = true;
-                        surface.ErrorText = slot.Error;
-                        return;
-                    }
-                }
-                catch
-                {
-                    // 快照读取失败：继续等
-                }
-                await Task.Delay(OpenPollInterval, token);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-            // 关窗/取消：直接结束，不判定失败
-            return;
-        }
-
-        if (!_closed)
-        {
-            slot.Failed = true;
-            slot.Error = "打开超时（后端未就绪）";
-            surface.IsFailed = true;
-            surface.ErrorText = slot.Error;
-        }
+        if (IsCurrentSlot()) StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void HandleEngineEvent(SyncController.SyncSlot slot, PlayerSurface surface, EngineEvent evt)

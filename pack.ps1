@@ -22,6 +22,10 @@
 #     本开关只影响 pack.ps1 **单独运行**时的行为（包仍会打出来，但未经 --selftest 验证）。
 #     This is an explicit degradation — the release gate runs this test as a non-skippable
 #     item and reports a FAILED item with exit≠0 when it is skipped there.
+#   显式允许不含 RAW 的旧内核（只应在确认要发旧内核时使用）:
+#       .\pack.ps1 -Mode app -AllowKernelWithoutRaw
+#   用 3fp/kernel 的新 RAW 内核出包（默认仍用 csproj 指向的出货树）:
+#       .\pack.ps1 -Mode app -KernelDllPath C:\PLAN\3FCompare\3fp\kernel\FFF.Native\x64\Release\FFF.Native.dll
 #   指定自测素材（默认自动取 testmedia\media\real\ 下的 4K 真实素材）/ Override self-test media:
 #       .\pack.ps1 -SelfTestMedia <绝对路径>
 #
@@ -29,10 +33,15 @@
 #   不传 -Version 时自动取 csproj；显式传入且与 csproj 不一致会告警（防误发旧包）。
 param(
     [string]$Version = "",
+    # 显式覆盖 EmbeddedResource 的内核路径（对应 csproj 的 KernelDllPath）。
+    # 默认留空 = 用 csproj 指向的出货树；要先用 3fp/kernel 的新 RAW 内核出包时，
+    # 传 C:\PLAN\3FCompare\3fp\kernel\FFF.Native\x64\Release\FFF.Native.dll。
+    [string]$KernelDllPath = "",
     [ValidateSet("app", "full", "all")]
     [string]$Mode = "all",
     [switch]$NoCompress,          # 跳过 7z 压缩（调试时快速验证打包逻辑）/ Skip 7z compression (debug)
     [switch]$SkipPackageSelfTest, # 显式降级：跳过包内 --selftest（慢且会弹 GUI）。发布门禁里该项不可跳过
+    [switch]$AllowKernelWithoutRaw, # 显式降级：允许把不含 LibRaw 的旧内核打进包（默认拒绝）
     [string]$SelfTestMedia = "",  # 自测素材；留空自动取 testmedia\media\real\ 的 4K 真实素材
     [switch]$ChecksOnly,          # 只跑产物校验，对 -CheckDir 生效（不单测/不编译/不压缩）
     [string]$CheckDir = "",       # -ChecksOnly 要校验的已存在目录
@@ -48,6 +57,63 @@ $PublishDir = "$ProjectDir\publish"
 $BuildDir = "$ProjectDir\publish\build"
 $AppProject = "$ProjectDir\src\3FCompare\3FCompare.csproj"
 $PlanSource = "$PublishDir\PLAN"
+
+# ── LibRaw（RAW 解码运行库）路径 ──
+# RAW 内核把 libraw.dll 当作 /DELAYLOAD 依赖，运行时从 FFF.Native.dll 所在目录
+# LoadLibraryExW。发布包必须让两者同目录；这里用一个**唯一来源**解析，避免
+# 打包脚本、构建脚本、3FP 发布脚本各写一份路径后漂移。
+# 3fp/kernel 与出货树各自带一份 LibRaw 0.22.3，实测 SHA256 相同；优先取 3fp
+# （RAW 实现所在树），不存在时回退到出货树。
+$LibRawDllCandidates = @(
+    (Join-Path $ProjectDir "3fp\kernel\third_party\libraw\bin\x64\libraw.dll"),
+    (Join-Path $ProjectDir "third_party\fff_project\third_party\libraw\bin\x64\libraw.dll")
+)
+$LibRawLicDirCandidates = @(
+    (Join-Path $ProjectDir "3fp\kernel\third_party\libraw"),
+    (Join-Path $ProjectDir "third_party\fff_project\third_party\libraw")
+)
+
+function Resolve-LibRawDll {
+    $hit = @($LibRawDllCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+    if ($hit.Count -eq 0) {
+        throw ("找不到 LibRaw 运行库 libraw.dll（找过：$($LibRawDllCandidates -join '；')）。" +
+               "RAW 内核用 /DELAYLOAD 依赖它，缺库的包会在打开 RAW 时直接失效。")
+    }
+    return (Get-Item -LiteralPath $hit[0])
+}
+
+function Resolve-LibRawLicDir {
+    $hit = @($LibRawLicDirCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Container })
+    if ($hit.Count -eq 0) {
+        throw ("找不到 LibRaw 许可目录（找过：$($LibRawLicDirCandidates -join '；')）。" +
+               "分发 libraw.dll 必须同时附 LICENSE.LGPL / LICENSE.CDDL / COPYRIGHT。")
+    }
+    return (Get-Item -LiteralPath $hit[0])
+}
+
+# 从宿主工程读出真正会被 EmbeddedResource 嵌进 exe 的内核路径。
+# 发布门禁也走同一条 csproj 属性；这里不硬编码 third_party，避免内核换检出目录后
+# 打包脚本还在检一份旧路径。
+function Get-EmbeddedKernelPath {
+    $text = Get-Content -Raw -LiteralPath $AppProject
+    $m = [regex]::Match($text, '<KernelDllPath>\s*([^<]+?)\s*</KernelDllPath>')
+    if (-not $m.Success) { throw "无法从 $AppProject 解析 <KernelDllPath>" }
+    $raw = $m.Groups[1].Value.Trim()
+    $raw = $raw.Replace('$(MSBuildThisFileDirectory)', (Split-Path -Parent $AppProject).TrimEnd('\') + '\')
+    $raw = $raw.Replace('$(KernelConfiguration)', 'Release')
+    return [IO.Path]::GetFullPath($raw)
+}
+
+# 内核是否真的把 RAW 能力编进去了。判据用两个独立标记：
+#   · libraw.dll —— /DELAYLOAD 依赖名，链接器会把它写进 delay-import 目录/字符串表；
+#   · FFF3FP_GetRawInfo —— 新增导出名，旧内核没有。
+# 只查文件时间/大小会漏掉"同名旧 DLL"，所以必须查二进制内容。
+function Test-KernelHasRawSupport([string]$KernelDll) {
+    if (-not (Test-Path -LiteralPath $KernelDll -PathType Leaf)) { return $false }
+    $ascii = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($KernelDll))
+    return ($ascii.Contains('libraw.dll') -and $ascii.Contains('FFF3FP_GetRawInfo'))
+}
+
 
 # ── 版本号：默认从 csproj 读（唯一真源） ──
 # 历史问题：0.2.0 硬编码在 pack.ps1 / 发布门禁.ps1 / 两个 csproj 四处，
@@ -328,6 +394,17 @@ function Assert-Package([string]$mode, [string]$OutputDir, [string]$ArchivePath)
     $exe = Join-Path $OutputDir "3FCompare.exe"
     if (-not (Test-Path $exe)) { $errors += "缺少主程序 3FCompare.exe" }
 
+    # 1b. RAW 运行库必须与（运行时解压的）FFF.Native.dll 同目录。
+    # 放在包根而不是 ffmpeg-full\：RawStillSource 只从内核所在目录加载 libraw.dll。
+    $libRaw = Join-Path $OutputDir "libraw.dll"
+    if (-not (Test-Path -LiteralPath $libRaw -PathType Leaf)) {
+        $errors += "缺少 RAW 运行库 libraw.dll（应与运行时 FFF.Native.dll 同目录，位于包根）"
+    } else {
+        $libRawItem = Get-Item -LiteralPath $libRaw
+        if ($libRawItem.Length -lt 500KB) { $errors += "libraw.dll 体积异常小（$($libRawItem.Length) 字节），疑似占位/损坏" }
+        Write-Host ("   · libraw.dll  {0:N0} 字节" -f $libRawItem.Length) -ForegroundColor Gray
+    }
+
     # 2. 完整版必须自带 FFmpeg，且 avcodec 必须在（引擎探测以它为判定依据）
     if ($mode -eq "full") {
         $av = @(Get-ChildItem "$OutputDir\ffmpeg-full\avcodec-*.dll" -ErrorAction SilentlyContinue)
@@ -507,6 +584,30 @@ function Invoke-Pack([string]$mode) {
     $OutputDir = "$BuildDir\$PackageName"
     $ArchivePath = "$PublishDir\$PackageName.7z"
 
+    # RAW 能力闸：`FFF.Native.dll` 是 EmbeddedResource，构造完 exe 后再也看不出
+    # 内核是不是旧的。旧内核 + libraw.dll 的组合不会报错、只会“RAW 打不开”，
+    # 所以这里在昂贵的 publish 之前先判一次；要发不含 RAW 的旧内核必须显式
+    # -AllowKernelWithoutRaw，且日志会留痕。
+    $embeddedKernel = if ($KernelDllPath) {
+        [IO.Path]::GetFullPath($KernelDllPath)
+    } else {
+        Get-EmbeddedKernelPath
+    }
+    if (-not (Test-KernelHasRawSupport $embeddedKernel)) {
+        $msg = ("进包内核不含 LibRaw/RAW 导出：$embeddedKernel。" +
+                "请先把 3fp/kernel 的 RAW 改动合入出货内核并重跑 tools/构建全部.ps1，" +
+                "否则本包不会带 RAW 解码能力（只多带一枚用不上的 libraw.dll）。")
+        if ($AllowKernelWithoutRaw) {
+            Write-Host "   ⚠ 已放行不含 RAW 的旧内核（-AllowKernelWithoutRaw）：$msg" -ForegroundColor Yellow
+        } else {
+            throw $msg
+        }
+    } else {
+        Write-Host "   ✅ 进包内核已含 RAW 标识（libraw.dll + FFF3FP_GetRawInfo）" -ForegroundColor Green
+    }
+    # 运行库也提前解析：缺 libraw.dll 时不要先花十几分钟 AOT publish 才发现。
+    $libRaw = Resolve-LibRawDll
+
     $modeLabel = switch ($mode) {
         "app"  { "精简版 (NativeAOT, 无 FFmpeg) / Lite (NativeAOT, no FFmpeg)" }
         "full" { "完整版 (NativeAOT + ffmpeg-full) / Full (NativeAOT + ffmpeg-full)" }
@@ -529,23 +630,37 @@ function Invoke-Pack([string]$mode) {
     #   （已核实该 MSBuild 属性真实存在：src/3FCompare/3FCompare.csproj:106/114 定义了
     #     <WgcCaptureRequired> 并据此 <Error>，不是无效果的空开关。）
     Write-Host "`n[1/4] dotnet publish (NativeAOT)..." -ForegroundColor Yellow
-    $pub = Invoke-Cmd -FilePath $Dotnet -Arguments @(
+    $pubArgs = @(
         "publish", $AppProject,
         "-c", "Release", "-r", $Rid,
         "-p:PublishAot=true",
         "-p:SelfContained=true",
         "-p:WgcCaptureRequired=true",
         "-p:Version=$Version",
-        "-p:VersionSuffix=",
-        "--no-restore",
-        "-o", $OutputDir
-    ) -Stream
+        "-p:VersionSuffix="
+    )
+    if ($KernelDllPath) { $pubArgs += "-p:KernelDllPath=$embeddedKernel" }
+    $pubArgs += @("--no-restore", "-o", $OutputDir)
+    $pub = Invoke-Cmd -FilePath $Dotnet -Arguments $pubArgs -Stream
     # Invoke-Cmd 已把"命令根本没启动"归一成 exit=-1，不会沿用上一次成功调用的 0（旧代码的坑）
     if ($pub.Exit -ne 0) {
         $pub.Out | Select-Object -Last 15 | ForEach-Object { Write-Host "   $_" -ForegroundColor DarkRed }
         throw "[$mode] 发布失败 / Publish failed (exit=$($pub.Exit))"
     }
     Write-Host "   ✅ 发布完成 → $OutputDir" -ForegroundColor Green
+
+    # LibRaw 运行库：必须与运行时解压出来的 FFF.Native.dll 同目录。
+    # `NativeRuntime.ExtractEmbeddedDll` 把内核写进 AppContext.BaseDirectory，
+    # 而 RawStillSource::EnsureRuntime 从内核所在目录 LoadLibraryExW("libraw.dll")；
+    # 因此这里把 libraw.dll 直接放到包根，而不是 ffmpeg-full\ 子目录。
+    $libRawDest = Join-Path $OutputDir "libraw.dll"
+    Copy-Item -LiteralPath $libRaw.FullName -Destination $libRawDest -Force
+    $srcHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $libRaw.FullName).Hash
+    $dstHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $libRawDest).Hash
+    if ($srcHash -ne $dstHash) {
+        throw "[$mode] libraw.dll 复制后哈希不一致：源 $srcHash / 目标 $dstHash"
+    }
+    Write-Host ("   ✅ libraw.dll 已随包（{0:N0} 字节，与内核同目录；SHA256 {1}…）" -f $libRaw.Length, $srcHash.Substring(0, 12)) -ForegroundColor Green
 
     # 清理本机调试日志：内含开发者绝对路径（如 C:\PLAN\...\test_8k_av1_200M.mp4），不应随包分发
     $logDir = Join-Path $OutputDir "logs"
@@ -875,6 +990,10 @@ $licenseBlock
     if ($noticesInPkg.Length -lt 400 -or -not $noticesText.Contains('--enable-nonfree')) {
         throw ("包内 THIRD-PARTY-NOTICES.md 不像实测清单（{0} 字节 / 未登记 nonfree 构建串）" -f $noticesInPkg.Length)
     }
+    # LibRaw 现在是随包运行库，清单必须点名；只复制文件不登记等于义务没落地。
+    if (-not $noticesText.Contains('LibRaw')) {
+        throw "包内 THIRD-PARTY-NOTICES.md 未登记 LibRaw —— libraw.dll 已随包分发，清单缺席即中止"
+    }
     Write-Host "   ✅ 第三方清单已入包（$($noticesInPkg.Length) 字节，随 SHA256SUMS 一起背书）" -ForegroundColor Green
 
     # ── F10：许可**全文**必须进包 ──
@@ -886,6 +1005,7 @@ $licenseBlock
     $vcpkgShare = Join-Path $ProjectDir "third_party\fff_project\third_party\vcpkg_installed\x64-windows\share"
     $ffLicDir   = Join-Path $ProjectDir "third_party\ffmpeg"
     $lakeLic    = Join-Path $ProjectDir "third_party\LakeUI\LICENSE.txt"
+    $libRawLicDir = Resolve-LibRawLicDir
     $LicPorts   = @('libass','libbluray','libudfread','libiconv','fribidi','freetype',
                     'harfbuzz','brotli','bzip2','libpng','zlib','libxml2')
     $LicDir = Join-Path $OutputDir "licenses"
@@ -900,12 +1020,15 @@ $licenseBlock
     foreach ($e in @(
         @('ffmpeg-COPYING.LGPLv2.1', (Join-Path $ffLicDir 'COPYING.LGPLv2.1')),
         @('ffmpeg-COPYING.LGPLv3',   (Join-Path $ffLicDir 'COPYING.LGPLv3')),
-        @('LakeUI-GPL-3.0',          $lakeLic))) {
+        @('LakeUI-GPL-3.0',          $lakeLic),
+        @('libraw-LICENSE.LGPL',     (Join-Path $libRawLicDir 'LICENSE.LGPL')),
+        @('libraw-LICENSE.CDDL',     (Join-Path $libRawLicDir 'LICENSE.CDDL')),
+        @('libraw-COPYRIGHT',        (Join-Path $libRawLicDir 'COPYRIGHT')))) {
         $d = Join-Path $LicDir "$($e[0]).txt"
         if (Test-Path -LiteralPath $e[1] -PathType Leaf) { Copy-Item -LiteralPath $e[1] -Destination $d -Force; $licCopied += $e[0] }
         else { $licMissing += "$($e[0])（$($e[1]) 不在盘）" }
     }
-    $licWant = $LicPorts.Count + 3
+    $licWant = $LicPorts.Count + 6
     if ($licMissing.Count -gt 0) {
         $msg = "许可文本缺 $($licMissing.Count)/$licWant 件：" + ($licMissing -join '；')
         if ($env:FFF_ALLOW_MISSING_LICENSES -eq '1') { Write-Host "   ⚠ 已放行：$msg" -ForegroundColor Yellow }
@@ -914,7 +1037,7 @@ $licenseBlock
     # 收来的文本必须是"有内容的"，不是 0 字节占位：逐件量，0 字节也算缺
     $licEmpty = @(Get-ChildItem -LiteralPath $LicDir -Filter *.txt -File | Where-Object { $_.Length -eq 0 })
     if ($licEmpty.Count -gt 0) { throw "licenses\ 里有 $($licEmpty.Count) 个 0 字节文件：$(($licEmpty | ForEach-Object { $_.Name }) -join ', ')" }
-    # 放行过缺失就不能打 ✅ —— 那会让"0/15 件"在日志里长得像全绿
+    # 放行过缺失就不能打 ✅ —— 那会让"0/18 件"在日志里长得像全绿
     if ($licMissing.Count -eq 0) {
         Write-Host "   ✅ 许可文本已入包 licenses/（$($licCopied.Count)/$licWant 件）" -ForegroundColor Green
     } else {

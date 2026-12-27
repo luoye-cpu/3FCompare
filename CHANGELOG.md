@@ -21,6 +21,21 @@
 > `docs/52:569` 亦已写明），而 `src/3FCompare.Core/3FCompare.Core.csproj:15` 是**同值手工副本**，
 > **没有任何门禁校验两份相等**（`.github/workflows/` 不存在；`tools/发布门禁.ps1` 只读 App 侧那一份）。
 
+## [未发布] — 2026-11-24 · 全项目结构清理、文档合并与记忆收口
+
+- 仓库根恢复为 13 个职责目录；`release/`、`dist/`、`3FP-runtime/`、`kit/` 与陈旧 agent/编辑器元数据移出项目后已按用户要求删除；旧产物可由源码重新构建。
+- 删除可重建的 `bin/obj/TestResults/__pycache__`、旧发布输出与一次性验证脚本，共清出约 10.7 GB；源码、Git 历史、依赖树和唯一测试母带未删。
+- 根 `docs/` 从 215 个 Markdown 收敛为 58 个当前文档；196 项历史材料不再保留项目内副本，统一收进项目外快照。
+- `3fp/docs/` 从 190 个顶层 Markdown 收敛为 29 个当前文档；240 项历史材料与 214 个旧补丁过程件统一收进项目外快照。
+- 新增 `docs/00-项目结构与维护规范.md`、`docs/README.md`、`3fp/docs/README.md` 与统一 `运行说明.md`；重写根 `README.md` 与 `3fp/README.md`、`3fp/STATUS.md`。
+- 清理重号：`docs/28-RTX...` → `docs/28b-RTX...`，`3fp/docs/165-SMTC...` → `3fp/docs/165b-SMTC...`；恢复源码引用的 `docs/46`、`docs/108`、`3fp/docs/58`。
+- `.workbuddy/memory` 的 23 个日常/领域文件合并为单一 `MEMORY.md`；旧月度目录移出项目。
+- `.gitignore` 精简并补齐大体积测试资产、3FP 过程件、旧工具产物的忽略规则；活动文档保持可显式纳入版本库。
+- 历史备份最终收口：删除项目内 `docs/archive/`、`3fp/docs/archive/` 及其清单；中途合并的唯一外置快照（881 个文件、15.45 MB）与旧构建归档一并删除，`E:\PLAN-archive` 已不存在。Git 成为唯一历史来源。
+- 修复 `tools/源码指纹.ps1` 对 `Get-FileHash` 的构建期依赖：改为纯 .NET SHA-256，避免 MSBuild 子进程模块自动加载失败导致 Release 构建阻断。
+- 验证：`dotnet build src/3FCompare.slnx -c Release` 通过，0 错误、3 个既有分析器/XAML 警告；所有当前文档相对链接通过；3FP `kernel/main` 工作区保持干净。
+- 提交、推送、打 tag 仍未执行，等待明确批准。
+
 ## [未发布] — 2026-10-08 · HDR10+ 注入语义 P0、Vivid/JXR 补测与出货链收口（明细见 `docs/66`、`docs/67`）
 
 > 本段是**账本补齐**，不是新批次：10-08 全天改动此前在 CHANGELOG 里零命中
